@@ -12,6 +12,7 @@ import com.naman.rupeeflow.ui.screens.overview.OverviewViewModel
 import com.naman.rupeeflow.ui.screens.pending.PendingTransactionsViewModel
 import com.naman.rupeeflow.ui.screens.settings.SettingsViewModel
 import com.naman.rupeeflow.ui.screens.transactions.TransactionsViewModel
+import com.naman.rupeeflow.ui.screens.upi.UpiPaymentViewModel
 import com.naman.rupeeflow.voice.viewmodel.VoiceAssistantViewModel
 
 object AppViewModelProvider {
@@ -42,7 +43,8 @@ object AppViewModelProvider {
                 expenseGroupRepository = app.appContainer.expenseGroupRepository,
                 inputRankingRepository = app.appContainer.inputRankingRepository,
                 pendingTransactionRepository = app.appContainer.pendingTransactionRepository,
-                merchantPreferenceRepository = app.appContainer.merchantPreferenceRepository
+                merchantPreferenceRepository = app.appContainer.merchantPreferenceRepository,
+                tagRepository = app.appContainer.tagRepository
             )
         }
         initializer {
@@ -60,7 +62,8 @@ object AppViewModelProvider {
                 transactionRepository = app.appContainer.transactionRepository,
                 categoryRepository = app.appContainer.categoryRepository,
                 friendRepository = app.appContainer.friendRepository,
-                settlementRepository = app.appContainer.settlementRepository
+                settlementRepository = app.appContainer.settlementRepository,
+                tagRepository = app.appContainer.tagRepository
             )
         }
         initializer {
@@ -70,7 +73,8 @@ object AppViewModelProvider {
                 categoryRepository = app.appContainer.categoryRepository,
                 backupRestoreRepository = app.appContainer.backupRestoreRepository,
                 transactionRepository = app.appContainer.transactionRepository,
-                pendingTransactionRepository = app.appContainer.pendingTransactionRepository
+                pendingTransactionRepository = app.appContainer.pendingTransactionRepository,
+                tagRepository = app.appContainer.tagRepository
             )
         }
         initializer {
@@ -121,7 +125,15 @@ object AppViewModelProvider {
                 transactionRepository = app.appContainer.transactionRepository,
                 categoryRepository = app.appContainer.categoryRepository,
                 reportDraftRepository = app.appContainer.reportDraftRepository,
-                expenseGroupRepository = app.appContainer.expenseGroupRepository
+                expenseGroupRepository = app.appContainer.expenseGroupRepository,
+                tagRepository = app.appContainer.tagRepository
+            )
+        }
+        initializer {
+            val app = rupeeFlowApplication()
+            com.naman.rupeeflow.ui.screens.tags.TagManagementViewModel(
+                tagRepository = app.appContainer.tagRepository,
+                transactionRepository = app.appContainer.transactionRepository
             )
         }
         initializer {
@@ -147,6 +159,14 @@ object AppViewModelProvider {
             val app = rupeeFlowApplication()
             com.naman.rupeeflow.ui.screens.savings.SavingsGoalDetailViewModel(
                 savingsGoalRepository = app.appContainer.savingsGoalRepository
+            )
+        }
+        initializer {
+            val app = rupeeFlowApplication()
+            UpiPaymentViewModel(
+                transactionRepository = app.appContainer.transactionRepository,
+                categoryRepository = app.appContainer.categoryRepository,
+                upiPaymentReconciler = app.appContainer.upiPaymentReconciler
             )
         }
     }

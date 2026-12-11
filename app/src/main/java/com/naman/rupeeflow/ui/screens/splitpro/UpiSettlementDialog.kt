@@ -9,6 +9,7 @@ import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -27,6 +28,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -44,6 +46,8 @@ import com.naman.rupeeflow.ui.theme.*
 import com.naman.rupeeflow.upi.UpiAppInfo
 import com.naman.rupeeflow.upi.UpiDiagnostics
 import com.naman.rupeeflow.upi.UpiIntentBuilder
+import com.naman.rupeeflow.upi.UpiLaunchStrategy
+import com.naman.rupeeflow.upi.UpiQrCodeGenerator
 import com.naman.rupeeflow.upi.UpiSettlementManager
 import com.naman.rupeeflow.upi.UpiValidator
 import kotlinx.coroutines.launch
@@ -51,19 +55,16 @@ import kotlinx.coroutines.launch
 enum class TargetPhoneApp(
     val packageName: String,
     val appName: String,
-    val vpaHandle: String,
     val actionHint: String
 ) {
     PHONEPE(
         packageName = UpiIntentBuilder.PHONEPE_PACKAGE,
         appName = "PhonePe",
-        vpaHandle = "@ybl",
         actionHint = "To Mobile Number"
     ),
     BHIM(
         packageName = UpiIntentBuilder.BHIM_PACKAGE,
         appName = "BHIM",
-        vpaHandle = "@upi",
         actionHint = "Send"
     )
 }
@@ -111,7 +112,7 @@ fun UpiSettlementDialog(
         }
     }
 
-    // Payment mode selection: UPI ID vs Phone Number (PhonePe / BHIM)
+    // Payment mode selection: actual UPI ID vs phone-number manual transfer.
     var paymentMode by remember(selectedFriend) {
         mutableStateOf(
             if (selectedFriend?.upiId.isNullOrBlank() && !selectedFriend?.phoneNumber.isNullOrBlank()) {
@@ -170,6 +171,7 @@ fun UpiSettlementDialog(
     var isProcessingLaunch by remember { mutableStateOf(false) }
     var showFallbackChooserPrompt by remember { mutableStateOf(false) }
     var fallbackPromptAppName by remember { mutableStateOf("") }
+    var showQrFallbackDialog by remember { mutableStateOf(false) }
 
     // UPI Activity Launcher
     val upiLauncher = rememberLauncherForActivityResult(
@@ -324,46 +326,34 @@ fun UpiSettlementDialog(
     fun launchUpiPayment(forceGenericChooser: Boolean = false) {
         val friend = selectedFriend ?: return
         if (!validateConfiguration()) return
+        // ✅ A mobile number has no interoperable UPI URI representation.  Open the
+        // selected app and leave recipient/amount entry to its documented native flow.
+        if (paymentMode == UpiPaymentMode.PHONE_NUMBER) {
+            launchDirectAppPayment()
+            return
+        }
         isProcessingLaunch = true
         errorMessage = null
 
         val targetPkg = if (forceGenericChooser) {
             null
-        } else if (paymentMode == UpiPaymentMode.PHONE_NUMBER) {
-            selectedPhoneApp.packageName
         } else {
             selectedTargetPackage
         }
 
-        val appName = if (paymentMode == UpiPaymentMode.PHONE_NUMBER) {
-            selectedPhoneApp.appName
-        } else {
-            installedApps.find { it.packageName == targetPkg }?.appName
-                ?: (if (targetPkg == null) "System Chooser" else "Selected App")
-        }
+        val appName = installedApps.find { it.packageName == targetPkg }?.appName
+            ?: (if (targetPkg == null) "System Chooser" else "Selected App")
 
         scope.launch {
             try {
-                val (settlementId, intent) = if (paymentMode == UpiPaymentMode.PHONE_NUMBER) {
-                    val cleanPhone = UpiValidator.cleanPhoneNumber(phoneInput)
-                    upiSettlementManager.initiateSettlement(
-                        friend = friend,
-                        amountPaise = currentAmountPaise,
-                        groupId = group?.id,
-                        note = noteInput.trim(),
-                        targetPackage = targetPkg,
-                        phoneNumber = cleanPhone
-                    )
-                } else {
-                    upiSettlementManager.initiateSettlement(
-                        friend = friend,
-                        amountPaise = currentAmountPaise,
-                        groupId = group?.id,
-                        note = noteInput.trim(),
-                        targetPackage = targetPkg,
-                        customVpa = upiIdInput.trim()
-                    )
-                }
+                val (settlementId, intent) = upiSettlementManager.initiateSettlement(
+                    friend = friend,
+                    amountPaise = currentAmountPaise,
+                    groupId = group?.id,
+                    note = noteInput.trim(),
+                    targetPackage = targetPkg,
+                    customVpa = upiIdInput.trim()
+                )
                 activeSettlementId = settlementId
                 isDirectAppLaunchFlow = false
 
@@ -371,24 +361,51 @@ fun UpiSettlementDialog(
                 UpiDiagnostics.logActivityResolution(targetPkg, resolvedComponent)
                 UpiDiagnostics.logLaunchAttempt(targetPkg, isGenericChooser = targetPkg == null)
 
-                // If explicitly targeted to a package (e.g. PhonePe or BHIM), verify resolution before launch
-                if (resolvedComponent == null && targetPkg != null) {
-                    val notFound = ActivityNotFoundException("No activity found to handle explicit intent for $targetPkg")
-                    UpiDiagnostics.logLaunchException(targetPkg, notFound)
+                // ✅ Controlled fallback ladder: try resolvable intent variants safely, catching both
+                // ActivityNotFoundException and SecurityException without fabricating success.
+                val ladder = UpiIntentBuilder.buildFallbackLaunchLadder(
+                    receiverUpiId = upiIdInput.trim(),
+                    receiverName = friend.upiVerifiedName ?: friend.name,
+                    amountPaise = currentAmountPaise,
+                    note = noteInput.trim(),
+                    targetPackage = targetPkg
+                )
+                val firstLaunchable = ladder.firstOrNull { candidate ->
+                    UpiIntentBuilder.isIntentResolvable(context, candidate.intent) ||
+                        candidate.strategy == UpiLaunchStrategy.GENERIC_CHOOSER
+                }
+
+                if (firstLaunchable == null || (resolvedComponent == null && targetPkg != null)) {
+                    UpiDiagnostics.logFallbackAttempt("QR_OR_CHOOSER", targetPkg, "UNRESOLVED_TARGET")
                     fallbackPromptAppName = appName
                     showFallbackChooserPrompt = true
                     return@launch
                 }
 
-                try {
-                    upiLauncher.launch(intent)
-                } catch (e: ActivityNotFoundException) {
-                    UpiDiagnostics.logLaunchException(targetPkg, e)
+                var launched = false
+                for (candidate in ladder) {
+                    if (candidate.targetPackage != null && !UpiIntentBuilder.isIntentResolvable(context, candidate.intent)) {
+                        continue
+                    }
+                    try {
+                        UpiDiagnostics.logFallbackAttempt(candidate.strategy.name, candidate.targetPackage, "ATTEMPTING")
+                        upiLauncher.launch(candidate.intent)
+                        launched = true
+                        break
+                    } catch (e: ActivityNotFoundException) {
+                        UpiDiagnostics.logLaunchException(candidate.targetPackage, e)
+                    } catch (e: SecurityException) {
+                        UpiDiagnostics.logLaunchException(candidate.targetPackage, e)
+                    }
+                }
+
+                if (!launched) {
                     if (targetPkg != null) {
                         fallbackPromptAppName = appName
                         showFallbackChooserPrompt = true
                     } else {
-                        errorMessage = "No compatible UPI app found to process this payment"
+                        showQrFallbackDialog = true
+                        errorMessage = "No compatible UPI app could open this request. Try scanning/sharing the Payment QR code instead."
                     }
                 }
             } catch (e: Exception) {
@@ -735,7 +752,7 @@ fun UpiSettlementDialog(
                                                 }
                                                 Spacer(modifier = Modifier.height(4.dp))
                                                 Text(
-                                                    text = "Auto-fills via @ybl or open to 'To Mobile'",
+                                                    text = "Opens its native 'To Mobile' flow",
                                                     style = MaterialTheme.typography.labelSmall,
                                                     color = AppTheme.colors.textTertiary,
                                                     fontSize = 11.sp
@@ -773,7 +790,7 @@ fun UpiSettlementDialog(
                                                 }
                                                 Spacer(modifier = Modifier.height(4.dp))
                                                 Text(
-                                                    text = "Official NPCI (@upi) or open to 'Send'",
+                                                    text = "Opens BHIM directly to 'Send'",
                                                     style = MaterialTheme.typography.labelSmall,
                                                     color = AppTheme.colors.textTertiary,
                                                     fontSize = 11.sp
@@ -783,7 +800,7 @@ fun UpiSettlementDialog(
                                     }
                                 }
 
-                                // Notice explaining auto-fill vs open app
+                                // Notice explaining manual transfer for phone numbers
                                 Box(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -799,7 +816,7 @@ fun UpiSettlementDialog(
                                         )
                                         Spacer(modifier = Modifier.width(8.dp))
                                         Text(
-                                            text = "Can auto-fill amount via phone UPI, or open ${selectedPhoneApp.appName} directly with copied number.",
+                                            text = "A mobile number is not a UPI ID. Opening ${selectedPhoneApp.appName} lets you select or paste the phone number inside the app; recipient & amount cannot be auto-filled externally.",
                                             style = MaterialTheme.typography.labelSmall,
                                             color = AppTheme.colors.textSecondary
                                         )
@@ -1013,7 +1030,7 @@ fun UpiSettlementDialog(
                                     ) {
                                         Text("Target App:", style = MaterialTheme.typography.bodySmall, color = AppTheme.colors.textSecondary)
                                         Text(
-                                            "${selectedPhoneApp.appName} (${selectedPhoneApp.vpaHandle})",
+                                            "${selectedPhoneApp.appName} (Manual Transfer)",
                                             style = MaterialTheme.typography.bodyMedium,
                                             fontWeight = FontWeight.SemiBold,
                                             color = AppTheme.colors.textPrimary
@@ -1100,7 +1117,7 @@ fun UpiSettlementDialog(
                         }
 
                         if (paymentMode == UpiPaymentMode.PHONE_NUMBER) {
-                            // Information card on PhonePe / BHIM options
+                            // Clear manual phone-number guidance without fabricated VPA claims
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -1109,13 +1126,13 @@ fun UpiSettlementDialog(
                             ) {
                                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                     Text(
-                                        text = "Payment Mode for ${selectedPhoneApp.appName}:",
+                                        text = "Mobile Number Transfer (${selectedPhoneApp.appName}):",
                                         style = MaterialTheme.typography.labelSmall,
                                         fontWeight = FontWeight.Bold,
                                         color = AppTheme.colors.primaryAccent
                                     )
                                     Text(
-                                        text = "• Auto-fill & Pay: Attempts to open ${selectedPhoneApp.appName} with amount pre-filled via ${selectedPhoneApp.vpaHandle}.\n• Open App Directly: Copies phone & amount and opens ${selectedPhoneApp.appName} directly if intent fails.",
+                                        text = "Because a mobile number is not a UPI ID, RupeeFlow will copy the phone number and open ${selectedPhoneApp.appName} so you can select the contact and enter ${CurrencyUtils.formatPaiseToRupees(currentAmountPaise)}.",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = AppTheme.colors.textSecondary
                                     )
@@ -1123,33 +1140,20 @@ fun UpiSettlementDialog(
                             }
 
                             // Actions for Phone Number Mode
-                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                OutlinedButton(
+                                    onClick = { currentStep = UpiDialogStep.CONFIGURE },
+                                    modifier = Modifier.weight(0.75f).height(48.dp),
+                                    shape = RoundedCornerShape(14.dp)
                                 ) {
-                                    OutlinedButton(
-                                        onClick = { currentStep = UpiDialogStep.CONFIGURE },
-                                        modifier = Modifier.weight(0.7f).height(48.dp),
-                                        shape = RoundedCornerShape(14.dp)
-                                    ) {
-                                        Text("Back", color = AppTheme.colors.textSecondary)
-                                    }
-                                    OutlinedButton(
-                                        onClick = { launchDirectAppPayment() },
-                                        modifier = Modifier.weight(1.3f).height(48.dp),
-                                        shape = RoundedCornerShape(14.dp),
-                                        enabled = !isProcessingLaunch,
-                                        border = BorderStroke(1.dp, AppTheme.colors.primaryAccent)
-                                    ) {
-                                        Icon(Icons.Default.PhoneAndroid, contentDescription = null, modifier = Modifier.size(16.dp), tint = AppTheme.colors.primaryAccent)
-                                        Spacer(modifier = Modifier.width(6.dp))
-                                        Text("Open App Directly", fontWeight = FontWeight.Bold, color = AppTheme.colors.primaryAccent)
-                                    }
+                                    Text("Back", color = AppTheme.colors.textSecondary)
                                 }
                                 Button(
-                                    onClick = { launchUpiPayment() },
-                                    modifier = Modifier.fillMaxWidth().height(48.dp),
+                                    onClick = { launchDirectAppPayment() },
+                                    modifier = Modifier.weight(1.45f).height(48.dp),
                                     shape = RoundedCornerShape(14.dp),
                                     enabled = !isProcessingLaunch,
                                     colors = ButtonDefaults.buttonColors(
@@ -1160,9 +1164,9 @@ fun UpiSettlementDialog(
                                     if (isProcessingLaunch) {
                                         CircularProgressIndicator(modifier = Modifier.size(20.dp), color = Color.White, strokeWidth = 2.dp)
                                     } else {
-                                        Icon(Icons.Default.Payments, contentDescription = null, modifier = Modifier.size(18.dp))
-                                        Spacer(modifier = Modifier.width(8.dp))
-                                        Text("Auto-fill & Pay with ${selectedPhoneApp.appName}", fontWeight = FontWeight.Bold)
+                                        Icon(Icons.Default.PhoneAndroid, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text("Copy & Open ${selectedPhoneApp.appName}", fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     }
                                 }
                             }
@@ -1297,10 +1301,11 @@ fun UpiSettlementDialog(
                                 }
 
                                 Text(
-                                    text = "${selectedPhoneApp.appName} Payment",
+                                    text = "Manual verification required",
                                     style = MaterialTheme.typography.titleLarge,
                                     fontWeight = FontWeight.Bold,
-                                    color = AppTheme.colors.textPrimary
+                                    color = AppTheme.colors.textPrimary,
+                                    textAlign = TextAlign.Center
                                 )
 
                                 Surface(
@@ -1441,11 +1446,14 @@ fun UpiSettlementDialog(
 
                                 Text(
                                     text = when (res?.upiPaymentStatus) {
-                                        SettlementPaymentStatus.SUCCESS -> "Payment Completed"
-                                        SettlementPaymentStatus.CANCELLED -> "Payment Cancelled"
-                                        SettlementPaymentStatus.FAILED -> "Payment Failed"
-                                        SettlementPaymentStatus.PENDING_VERIFICATION -> "Pending Verification"
-                                        else -> "Payment Incomplete"
+                                        SettlementPaymentStatus.SUCCESS -> "Payment successful"
+                                        SettlementPaymentStatus.CREATED,
+                                        SettlementPaymentStatus.INITIATED -> "Payment initiated"
+                                        SettlementPaymentStatus.CANCELLED -> "Payment cancelled"
+                                        SettlementPaymentStatus.FAILED -> "Payment failed"
+                                        SettlementPaymentStatus.PENDING_VERIFICATION,
+                                        SettlementPaymentStatus.UNKNOWN -> "Verification pending"
+                                        null -> "Payment initiated"
                                     },
                                     style = MaterialTheme.typography.titleLarge,
                                     fontWeight = FontWeight.Bold,
@@ -1454,7 +1462,13 @@ fun UpiSettlementDialog(
 
                                 // Verification Status badge
                                 Text(
-                                    text = "Status: ${res?.upiVerificationStatus?.displayName ?: "Unverified"}",
+                                    text = when {
+                                        res?.upiVerificationStatus == SettlementVerificationStatus.AUTOMATIC_VERIFIED -> "Status: Bank-verified"
+                                        res?.upiVerificationStatus == SettlementVerificationStatus.MANUAL_UNVERIFIED -> "Status: Confirmed manually (unverified)"
+                                        res?.upiPaymentStatus == SettlementPaymentStatus.FAILED -> "Status: Payment failed"
+                                        res?.upiPaymentStatus == SettlementPaymentStatus.CANCELLED -> "Status: Payment cancelled"
+                                        else -> "Status: Waiting for bank confirmation"
+                                    },
                                     style = MaterialTheme.typography.labelMedium,
                                     fontWeight = FontWeight.SemiBold,
                                     color = if (isVerifiedSuccess) EmeraldMint else AmberGold
@@ -1485,13 +1499,28 @@ fun UpiSettlementDialog(
                                     }
                                 }
 
-                                if (!isVerifiedSuccess && res?.upiPaymentStatus == SettlementPaymentStatus.PENDING_VERIFICATION) {
+                                if (!isVerifiedSuccess && (res?.upiPaymentStatus == SettlementPaymentStatus.PENDING_VERIFICATION ||
+                                        res?.upiPaymentStatus == SettlementPaymentStatus.UNKNOWN ||
+                                        res?.upiPaymentStatus == SettlementPaymentStatus.INITIATED)
+                                ) {
                                     Text(
-                                        text = "The UPI app returned without authoritative proof. You can confirm manually if the amount was debited.",
+                                        text = "External app completion cannot verify a bank transfer by itself. Wait for bank SMS/email confirmation, scan QR instead, or confirm manually if money was debited.",
                                         style = MaterialTheme.typography.bodySmall,
                                         textAlign = TextAlign.Center,
                                         color = AppTheme.colors.textSecondary
                                     )
+
+                                    if (paymentMode == UpiPaymentMode.UPI_ID && UpiValidator.isValidUpiId(upiIdInput.trim())) {
+                                        OutlinedButton(
+                                            onClick = { showQrFallbackDialog = true },
+                                            modifier = Modifier.fillMaxWidth().height(44.dp),
+                                            shape = RoundedCornerShape(14.dp)
+                                        ) {
+                                            Icon(Icons.Default.QrCode, contentDescription = null, modifier = Modifier.size(18.dp))
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text("Pay via UPI QR Code")
+                                        }
+                                    }
 
                                     Button(
                                         onClick = {
@@ -1509,7 +1538,7 @@ fun UpiSettlementDialog(
                                             contentColor = Color.White
                                         )
                                     ) {
-                                        Text("Confirm Payment (Unverified)", fontWeight = FontWeight.Bold)
+                                        Text("I Have Paid (Confirm Manually)", fontWeight = FontWeight.Bold)
                                     }
                                 }
 
@@ -1622,10 +1651,93 @@ fun UpiSettlementDialog(
                         ) {
                             Text("Copy UPI ID")
                         }
+                        if (UpiValidator.isValidUpiId(upiIdInput.trim())) {
+                            OutlinedButton(
+                                onClick = {
+                                    showFallbackChooserPrompt = false
+                                    showQrFallbackDialog = true
+                                }
+                            ) {
+                                Text("Show QR")
+                            }
+                        }
                     }
                     TextButton(onClick = { showFallbackChooserPrompt = false }) {
                         Text("Cancel")
                     }
+                }
+            }
+        )
+    }
+
+    if (showQrFallbackDialog && paymentMode == UpiPaymentMode.UPI_ID && UpiValidator.isValidUpiId(upiIdInput.trim())) {
+        val qrBitmap = remember(upiIdInput, currentAmountPaise, noteInput) {
+            try {
+                val qrUri = UpiQrCodeGenerator.buildSettlementQrUri(
+                    receiverUpiId = upiIdInput.trim(),
+                    receiverName = selectedFriend?.upiVerifiedName ?: selectedFriend?.name ?: "Recipient",
+                    amountPaise = currentAmountPaise.coerceAtLeast(100L),
+                    note = noteInput.trim().ifBlank { "RupeeFlow Settlement" },
+                    transactionRef = ""
+                )
+                UpiQrCodeGenerator.generateQrBitmap(qrUri, sizePixels = 460)
+            } catch (_: Exception) {
+                null
+            }
+        }
+        AlertDialog(
+            onDismissRequest = { showQrFallbackDialog = false },
+            title = { Text("Pay via Standard UPI QR", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = "Scan or share this QR code with your UPI app, then await bank SMS/email verification or confirm manually.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = AppTheme.colors.textSecondary
+                    )
+                    if (qrBitmap != null) {
+                        Surface(shape = RoundedCornerShape(12.dp), color = Color.White, border = BorderStroke(1.dp, AppTheme.colors.divider)) {
+                            Image(
+                                bitmap = qrBitmap.asImageBitmap(),
+                                contentDescription = "Settlement QR Code",
+                                modifier = Modifier.size(190.dp).padding(10.dp)
+                            )
+                        }
+                    }
+                    Text(
+                        text = "${upiIdInput.trim()} • ${CurrencyUtils.formatPaiseToRupees(currentAmountPaise)}",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = AppTheme.colors.textPrimary
+                    )
+                }
+            },
+            confirmButton = {
+                if (qrBitmap != null) {
+                    Button(
+                        onClick = {
+                            UpiQrCodeGenerator.shareQrCode(
+                                context = context,
+                                bitmap = qrBitmap,
+                                shareText = "Pay ${CurrencyUtils.formatPaiseToRupees(currentAmountPaise)} to ${upiIdInput.trim()}",
+                                reference = activeSettlementId?.toString() ?: "SETTLEMENT"
+                            )
+                            showQrFallbackDialog = false
+                            currentStep = UpiDialogStep.RESULT
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = EmeraldMint, contentColor = Color.White)
+                    ) {
+                        Text("Share QR to UPI App")
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showQrFallbackDialog = false }) {
+                    Text("Close")
                 }
             }
         )

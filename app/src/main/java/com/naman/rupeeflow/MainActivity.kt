@@ -43,9 +43,17 @@ class MainActivity : FragmentActivity() {
     }
 
     private val appLockViewModel: AppLockViewModel by viewModels { AppViewModelProvider.Factory }
+    private var latestIntentState = mutableStateOf<android.content.Intent?>(null)
+
+    override fun onNewIntent(intent: android.content.Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        latestIntentState.value = intent
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        latestIntentState.value = intent
 
         // Bind task tracking service to detect when user removes app from Recents switcher
         try {
@@ -101,10 +109,19 @@ class MainActivity : FragmentActivity() {
                         // navigation backstack, open modal sheets, and active form
                         // states survive biometric authentication and external pickers
                         if (!isSplashVisible && lockState != AppLockState.INITIALIZING) {
-                            LaunchedEffect(intent) {
-                                val target = intent?.getStringExtra("EXTRA_NAVIGATE_TO")
+                            val activeIntent by latestIntentState
+                            LaunchedEffect(activeIntent) {
+                                val currentIntent = activeIntent ?: return@LaunchedEffect
+                                val target = currentIntent.getStringExtra("EXTRA_NAVIGATE_TO")
                                 if (target == "pending_review") {
                                     navController.navigate(Screen.PendingTransactions.route)
+                                    latestIntentState.value = null
+                                } else {
+                                    val dataUri = currentIntent.data
+                                    if (dataUri != null && com.naman.rupeeflow.upi.PaymentLinkManager.parsePaymentLink(dataUri) != null) {
+                                        navController.navigate(Screen.PaymentLink.createRoute(dataUri.toString()))
+                                        latestIntentState.value = null
+                                    }
                                 }
                             }
 

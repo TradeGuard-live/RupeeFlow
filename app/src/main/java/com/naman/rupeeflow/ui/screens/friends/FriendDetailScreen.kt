@@ -174,6 +174,7 @@ fun FriendDetailScreen(
             item {
                 val context = LocalContext.current
                 val scope = rememberCoroutineScope()
+                var showPhotoViewer by remember { mutableStateOf(false) }
                 val galleryLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
                     if (uri != null) {
                         scope.launch {
@@ -183,6 +184,18 @@ fun FriendDetailScreen(
                             }
                         }
                     }
+                }
+
+                if (showPhotoViewer) {
+                    FriendPhotoViewerDialog(
+                        friendName = friend.name,
+                        profileImagePath = friend.profileImagePath,
+                        onDismiss = { showPhotoViewer = false },
+                        onChangePhoto = { galleryLauncher.launch("image/*") },
+                        onRemovePhoto = if (friend.profileImagePath != null) {
+                            { viewModel.updateFriendProfileImage(null) }
+                        } else null
+                    )
                 }
 
                 Surface(
@@ -195,7 +208,10 @@ fun FriendDetailScreen(
                         modifier = Modifier.padding(16.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Box(contentAlignment = Alignment.BottomEnd) {
+                        Box(
+                            contentAlignment = Alignment.BottomEnd,
+                            modifier = Modifier.clickable { showPhotoViewer = true }
+                        ) {
                             FriendAvatar(
                                 friend = friend,
                                 modifier = Modifier.size(60.dp),
@@ -206,12 +222,12 @@ fun FriendDetailScreen(
                                     .size(22.dp)
                                     .clip(CircleShape)
                                     .background(AppTheme.colors.primaryAccent)
-                                    .clickable { galleryLauncher.launch("image/*") },
+                                    .clickable { showPhotoViewer = true },
                                 contentAlignment = Alignment.Center
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.CameraAlt,
-                                    contentDescription = "Change profile picture",
+                                    contentDescription = "View or change profile picture",
                                     tint = Color.White,
                                     modifier = Modifier.size(13.dp)
                                 )

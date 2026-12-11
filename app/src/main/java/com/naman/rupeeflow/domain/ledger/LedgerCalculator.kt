@@ -781,45 +781,40 @@ object LedgerCalculator {
         friends: List<Friend>,
         pendingCount: Int,
         startOfMonth: Long,
-        now: Long = System.currentTimeMillis()
+        now: Long = System.currentTimeMillis(),
+        endOfMonthExclusive: Long? = null,
+        zoneId: java.time.ZoneId = java.time.ZoneId.systemDefault()
     ): FinancialSummary {
-        // Exclude ignored and future transactions
-        val activeThisMonth = transactions.filter {
-            it.transactionStatus == TransactionStatus.ACTIVE &&
-                    it.transactionDate >= startOfMonth &&
-                    it.transactionDate <= now
-        }
+        val monthEndExclusive = endOfMonthExclusive ?: SafeMath.safeAdd(now, 1L)
 
-        val totalExpensePaise = PersonalFinancialAggregator.calculateTotalPersonalExpense(activeThisMonth)
-        val totalIncomePaise = PersonalFinancialAggregator.calculateTotalPersonalIncome(activeThisMonth)
-        val totalRefundPaise = PersonalFinancialAggregator.calculateTotalPersonalRefund(activeThisMonth)
-        val cashSpendingPaise = PersonalFinancialAggregator.calculatePersonalCashSpending(activeThisMonth)
-        val onlineSpendingPaise = PersonalFinancialAggregator.calculatePersonalOnlineSpending(activeThisMonth)
-        val netSpending = PersonalFinancialAggregator.calculatePersonalNetSpending(activeThisMonth)
+        val metrics = PersonalFinancialAggregator.calculatePeriodFinancialMetrics(
+            transactions = transactions,
+            startMillis = startOfMonth,
+            endMillisExclusive = monthEndExclusive,
+            referenceTimeMillis = now,
+            zoneId = zoneId,
+            excludeFutureTransactions = true
+        )
 
         val totalOwedToMe = friends.filter { it.netBalancePaise > 0L }.safeSumOf { it.netBalancePaise }
         val totalIOwe = friends.filter { it.netBalancePaise < 0L }.safeSumOf { SafeMath.safeAbs(it.netBalancePaise) }
         val netPosition = SafeMath.safeSubtract(totalOwedToMe, totalIOwe)
 
-        // Daily average based on elapsed days in current month
-        val daysElapsed = kotlin.math.max(
-            1,
-            ((now - startOfMonth) / (1000 * 60 * 60 * 24)).toInt() + 1
-        )
-        val dailyAverage = netSpending / daysElapsed
-
         return FinancialSummary(
-            totalExpenseThisMonthPaise = totalExpensePaise,
-            totalIncomeThisMonthPaise = totalIncomePaise,
-            totalRefundThisMonthPaise = totalRefundPaise,
-            netSpendingPaise = netSpending,
-            totalCashSpendingPaise = cashSpendingPaise,
-            totalOnlineSpendingPaise = onlineSpendingPaise,
+            totalExpenseThisMonthPaise = metrics.totalExpensePaise,
+            totalIncomeThisMonthPaise = metrics.totalIncomePaise,
+            totalRefundThisMonthPaise = metrics.totalRefundPaise,
+            netSpendingPaise = metrics.netSpendingPaise,
+            totalSavingsPaise = metrics.totalSavingsPaise,
+            totalCashSpendingPaise = metrics.cashSpendingPaise,
+            totalOnlineSpendingPaise = metrics.onlineSpendingPaise,
             totalOwedToMePaise = totalOwedToMe,
             totalIOwePaise = totalIOwe,
             netReceivablesPayablesPaise = netPosition,
-            averageDailySpendingPaise = dailyAverage,
-            pendingTransactionsCount = pendingCount
+            averageDailySpendingPaise = metrics.dailyAverageExpensePaise,
+            pendingTransactionsCount = pendingCount,
+            transactionCount = metrics.transactionCount,
+            categoryTotalsPaise = metrics.categoryTotals
         )
     }
 

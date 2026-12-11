@@ -248,6 +248,11 @@ class BackupRestoreRepository(
                 put("spreadDurationDays", t.spreadDurationDays)
                 if (t.spreadStartDate != null) put("spreadStartDate", t.spreadStartDate)
                 if (t.spreadEndDate != null) put("spreadEndDate", t.spreadEndDate)
+                if (!t.internalTransactionId.isNullOrBlank()) put("internalTransactionId", t.internalTransactionId)
+                if (!t.reconciliationSource.isNullOrBlank()) put("reconciliationSource", t.reconciliationSource)
+                if (t.reconciledAt != null) put("reconciledAt", t.reconciledAt)
+                put("bankConfirmationArrived", t.bankConfirmationArrived)
+                if (!t.upiFailureReason.isNullOrBlank()) put("upiFailureReason", t.upiFailureReason)
             }
 
             val partArray = JSONArray()
@@ -341,6 +346,7 @@ class BackupRestoreRepository(
                 put("detectedMerchant", pt.detectedMerchant ?: "")
                 put("rawMerchant", pt.rawMerchant ?: "")
                 put("merchantNormalized", pt.merchantNormalized ?: "")
+                put("detectedTitle", pt.detectedTitle ?: "")
                 put("sourcePackage", pt.sourcePackage ?: "")
                 put("referenceNumber", pt.referenceNumber ?: "")
                 put("upiReferenceNumber", pt.upiReferenceNumber ?: pt.referenceNumber ?: "")
@@ -922,6 +928,11 @@ class BackupRestoreRepository(
                             spreadDurationDays = obj.optInt("spreadDurationDays", 1),
                             spreadStartDate = if (obj.has("spreadStartDate") && !obj.isNull("spreadStartDate")) obj.getLong("spreadStartDate") else null,
                             spreadEndDate = if (obj.has("spreadEndDate") && !obj.isNull("spreadEndDate")) obj.getLong("spreadEndDate") else null,
+                            internalTransactionId = obj.optString("internalTransactionId").takeIf { it.isNotBlank() },
+                            reconciliationSource = obj.optString("reconciliationSource").takeIf { it.isNotBlank() },
+                            reconciledAt = if (obj.has("reconciledAt") && !obj.isNull("reconciledAt")) obj.getLong("reconciledAt") else null,
+                            bankConfirmationArrived = obj.optBoolean("bankConfirmationArrived", false),
+                            upiFailureReason = obj.optString("upiFailureReason").takeIf { it.isNotBlank() },
                             createdAt = obj.optLong("createdAt", System.currentTimeMillis()),
                             updatedAt = obj.optLong("updatedAt", System.currentTimeMillis())
                         )
@@ -1087,6 +1098,7 @@ class BackupRestoreRepository(
                             detectedMerchant = obj.optString("detectedMerchant").takeIf { it.isNotBlank() },
                             rawMerchant = obj.optString("rawMerchant").takeIf { it.isNotBlank() } ?: obj.optString("detectedMerchant").takeIf { it.isNotBlank() },
                             merchantNormalized = obj.optString("merchantNormalized").takeIf { it.isNotBlank() } ?: obj.optString("detectedMerchant").takeIf { it.isNotBlank() }?.let { MerchantNormalizer.normalize(it).takeIf { n -> n.isNotBlank() } },
+                            detectedTitle = obj.optString("detectedTitle").takeIf { it.isNotBlank() },
                             sourcePackage = obj.optString("sourcePackage").takeIf { it.isNotBlank() },
                             referenceNumber = obj.optString("referenceNumber").takeIf { it.isNotBlank() },
                             upiReferenceNumber = obj.optString("upiReferenceNumber").takeIf { it.isNotBlank() } ?: obj.optString("referenceNumber").takeIf { it.isNotBlank() },

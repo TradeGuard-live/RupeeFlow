@@ -64,6 +64,8 @@ data class TransactionsUiState(
     val canNavigatePreviousDate: Boolean = true,
     val selectedPaymentMethodFilter: PaymentMethod? = null,
     val selectedCategoryFilter: Category? = null,
+    val selectedTagFilterId: Long? = null, // null = All Tags, -1L = Uncategorized, >0L = Tag
+    val tags: List<Tag> = emptyList(),
     val categories: List<Category> = emptyList(),
     val friends: List<Friend> = emptyList(),
     val friendGroups: List<FriendGroup> = emptyList(),
@@ -88,7 +90,8 @@ class TransactionsViewModel(
     private val pendingTransactionRepository: PendingTransactionRepository? = null,
     private val merchantPreferenceRepository: com.naman.rupeeflow.data.repository.MerchantPreferenceRepository? = null,
     private val clock: () -> Long = { System.currentTimeMillis() },
-    private val timeZoneProvider: () -> java.util.TimeZone = { java.util.TimeZone.getDefault() }
+    private val timeZoneProvider: () -> java.util.TimeZone = { java.util.TimeZone.getDefault() },
+    private val tagRepository: TagRepository? = null
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(TransactionsUiState())
@@ -103,6 +106,13 @@ class TransactionsViewModel(
             viewModelScope.launch {
                 pendingTransactionRepository.getPendingTransactions().collect { pending ->
                     _uiState.update { it.copy(pendingCount = pending.size) }
+                }
+            }
+        }
+        if (tagRepository != null) {
+            viewModelScope.launch {
+                tagRepository.getAllTags().collect { loadedTags ->
+                    _uiState.update { it.copy(tags = loadedTags) }
                 }
             }
         }
@@ -126,7 +136,8 @@ class TransactionsViewModel(
                         dateFilter = current.selectedDateFilter,
                         dateOffset = current.datePeriodOffset,
                         methodFilter = current.selectedPaymentMethodFilter,
-                        categoryFilter = current.selectedCategoryFilter
+                        categoryFilter = current.selectedCategoryFilter,
+                        tagFilterId = current.selectedTagFilterId
                     )
                     val clusters = clusterTransactions(filtered, bundle.expGroups, current.expandedGroupKeys)
                     val listItems = buildTransactionListItems(filtered, bundle.expGroups)
@@ -153,7 +164,8 @@ class TransactionsViewModel(
                         query = current.searchQuery,
                         typeFilter = current.selectedTypeFilter,
                         methodFilter = current.selectedPaymentMethodFilter,
-                        categoryFilter = current.selectedCategoryFilter
+                        categoryFilter = current.selectedCategoryFilter,
+                        tagFilterId = current.selectedTagFilterId
                     )
 
                     current.copy(
@@ -241,6 +253,10 @@ class TransactionsViewModel(
         _uiState.update { updateFilterState(it, categoryFilter = category) }
     }
 
+    fun onTagFilterSelected(tagId: Long?) {
+        _uiState.update { updateFilterState(it, tagFilterId = tagId) }
+    }
+
     fun onDateFilterSelected(filter: String) {
         _uiState.update { updateFilterState(it, dateFilter = filter, dateOffset = 0) }
     }
@@ -264,7 +280,8 @@ class TransactionsViewModel(
         dateFilter: String = current.selectedDateFilter,
         dateOffset: Int = current.datePeriodOffset,
         methodFilter: PaymentMethod? = current.selectedPaymentMethodFilter,
-        categoryFilter: Category? = current.selectedCategoryFilter
+        categoryFilter: Category? = current.selectedCategoryFilter,
+        tagFilterId: Long? = current.selectedTagFilterId
     ): TransactionsUiState {
         val filtered = applyFilters(
             txns = current.allTransactions,
@@ -273,7 +290,8 @@ class TransactionsViewModel(
             dateFilter = dateFilter,
             dateOffset = dateOffset,
             methodFilter = methodFilter,
-            categoryFilter = categoryFilter
+            categoryFilter = categoryFilter,
+            tagFilterId = tagFilterId
         )
         val expandedKeys = if (query.isNotBlank()) {
             val matchingKeys = filtered.mapNotNull { txn ->
@@ -302,7 +320,8 @@ class TransactionsViewModel(
             query = query,
             typeFilter = typeFilter,
             methodFilter = methodFilter,
-            categoryFilter = categoryFilter
+            categoryFilter = categoryFilter,
+            tagFilterId = tagFilterId
         )
 
         return current.copy(
@@ -314,6 +333,7 @@ class TransactionsViewModel(
             canNavigateNextDate = dateOffset < 0,
             selectedPaymentMethodFilter = methodFilter,
             selectedCategoryFilter = categoryFilter,
+            selectedTagFilterId = tagFilterId,
             filteredTransactions = filtered,
             listItems = listItems,
             dateGroups = dateGroups,
@@ -344,7 +364,8 @@ class TransactionsViewModel(
         query: String,
         typeFilter: String,
         methodFilter: PaymentMethod?,
-        categoryFilter: Category?
+        categoryFilter: Category?,
+        tagFilterId: Long? = null
     ): Pair<MonthlyCalendarGridData, CalendarDaySummary?> {
         val calendarTxns = applyFilters(
             txns = allTxns,
@@ -353,7 +374,8 @@ class TransactionsViewModel(
             dateFilter = "ALL",
             dateOffset = 0,
             methodFilter = methodFilter,
-            categoryFilter = categoryFilter
+            categoryFilter = categoryFilter,
+            tagFilterId = tagFilterId
         )
         val grid = MonthlyCalendarEngine.computeMonthGrid(
             year = year,
@@ -707,7 +729,8 @@ class TransactionsViewModel(
         dateFilter: String = "ALL",
         dateOffset: Int = 0,
         methodFilter: PaymentMethod?,
-        categoryFilter: Category?
+        categoryFilter: Category?,
+        tagFilterId: Long? = null
     ): List<Transaction> {
         return txns.filter { txn ->
             // Search filter
@@ -754,7 +777,14 @@ class TransactionsViewModel(
             // Category
             val matchesCategory = categoryFilter == null || txn.categoryId == categoryFilter.id
 
-            matchesQuery && matchesType && matchesDate && matchesMethod && matchesCategory
+            // ✅ Spending Tag filter (null = All Tags, -1L = Uncategorized, >0L = specific Tag)
+            val matchesTag = when (tagFilterId) {
+                null -> true
+                -1L -> (txn.tagId ?: txn.tag?.id) == null
+                else -> (txn.tagId ?: txn.tag?.id) == tagFilterId
+            }
+
+            matchesQuery && matchesType && matchesDate && matchesMethod && matchesCategory && matchesTag
         }
     }
 

@@ -129,7 +129,19 @@ enum class GroupActivityType {
 
 enum class TransactionStatus {
     ACTIVE,
-    IGNORED
+    IGNORED,
+    PENDING,
+    FAILED,
+    CANCELLED;
+
+    val displayName: String
+        get() = when (this) {
+            ACTIVE -> "Confirmed"
+            IGNORED -> "Ignored"
+            PENDING -> "Pending Verification"
+            FAILED -> "Failed"
+            CANCELLED -> "Cancelled"
+        }
 }
 
 enum class TransactionSource {
@@ -137,7 +149,8 @@ enum class TransactionSource {
     SMS,
     NOTIFICATION,
     EMAIL,
-    IMPORTED
+    IMPORTED,
+    UPI_INITIATED
 }
 
 enum class PendingStatus {
@@ -300,7 +313,8 @@ enum class SettlementVerificationStatus {
     UNVERIFIED,
     MANUAL_UNVERIFIED,
     AUTOMATIC_VERIFIED,
-    PENDING;
+    PENDING,
+    NEEDS_REVIEW;
 
     val displayName: String
         get() = when (this) {
@@ -308,7 +322,19 @@ enum class SettlementVerificationStatus {
             MANUAL_UNVERIFIED -> "Manually Confirmed (Unverified)"
             AUTOMATIC_VERIFIED -> "Bank/UPI Verified"
             PENDING -> "Verification Pending"
+            NEEDS_REVIEW -> "Needs Manual Review"
         }
+}
+
+enum class AnalyticsDateFilter(val label: String) {
+    TODAY("Today"),
+    THIS_WEEK("This Week"),
+    THIS_MONTH("This Month"),
+    PREVIOUS_MONTH("Previous Month"),
+    LAST_3_MONTHS("Last 3 Months"),
+    LAST_6_MONTHS("Last 6 Months"),
+    THIS_YEAR("This Year"),
+    CUSTOM("Custom Range")
 }
 
 

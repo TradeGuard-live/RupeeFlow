@@ -85,6 +85,32 @@ object UpiDiagnostics {
         addEntry("Ledger Safety Audit", "Settlement #$settlementId, AffectsLedger: $affectsLedger, Reason: $reason")
     }
 
+    // ✅ Privacy-safe lifecycle, fallback, and reconciliation diagnostics (no VPAs, UTRs, or raw text).
+    fun logStateTransition(entityType: String, recordId: Long, fromState: String, toState: String, reason: String = "") {
+        val reasonPart = if (reason.isBlank()) "" else ", Reason: $reason"
+        addEntry("UPI State Transition", "$entityType #$recordId: $fromState -> $toState$reasonPart")
+    }
+
+    fun logFallbackAttempt(strategy: String, targetPackage: String?, outcome: String) {
+        val pkg = targetPackage ?: "Generic Chooser"
+        addEntry("UPI Fallback Attempt", "Strategy: $strategy, Target: $pkg, Outcome: $outcome")
+    }
+
+    fun logReconciliationResult(
+        entityType: String,
+        source: String,
+        matched: Boolean,
+        recordId: Long? = null,
+        reason: String
+    ) {
+        val idPart = recordId?.let { " #$it" } ?: ""
+        addEntry("UPI Reconciliation", "$entityType$idPart, Source: $source, Matched: $matched, Reason: $reason")
+    }
+
+    fun logCandidateRejection(entityType: String, candidateId: Long, reason: String) {
+        addEntry("UPI Reconciliation Rejected", "$entityType #$candidateId: $reason")
+    }
+
     fun getRecentLogs(): List<UpiDiagnosticEntry> = logs.toList()
 
     fun clearLogs() {

@@ -6,10 +6,35 @@ import android.content.pm.PackageManager
 import android.content.pm.ResolveInfo
 import android.graphics.drawable.Drawable
 import android.net.Uri
-import java.net.URLEncoder
-import java.nio.charset.StandardCharsets
 import java.util.Locale
 import kotlin.random.Random
+
+/**
+ * Supported UPI URI compatibility variants for NPCI Linking Spec compatibility.
+ * - [STANDARD]: Includes optional `tn` (transaction note) alongside `pa`, `pn`, `am`, `cu`.
+ * - [MINIMAL]: Restricts payload strictly to `pa`, `pn`, `am`, `cu` (omits `tn` and `tr`)
+ *   for strict PSP handlers (e.g., older BHIM/bank configurations that reject optional fields).
+ */
+enum class UpiUriVariant {
+    STANDARD,
+    MINIMAL
+}
+
+enum class UpiLaunchStrategy {
+    STANDARD_TARGET,
+    MINIMAL_TARGET,
+    GENERIC_CHOOSER,
+    QR_FALLBACK,
+    MANUAL_TRANSFER
+}
+
+data class UpiLaunchCandidate(
+    val strategy: UpiLaunchStrategy,
+    val variant: UpiUriVariant,
+    val targetPackage: String?,
+    val intent: Intent,
+    val uriString: String
+)
 
 data class UpiAppInfo(
     val packageName: String,
@@ -32,9 +57,6 @@ object UpiIntentBuilder {
     const val MOBIKWIK_PACKAGE = "com.mobikwik_new"
     const val CRED_PACKAGE = "com.cred.club"
 
-    const val PHONEPE_HANDLE = "@ybl"
-    const val BHIM_HANDLE = "@upi"
-
     /**
      * Constructs a maximally-compatible UPI payment URI string for P2P friend settlements.
      *
@@ -49,11 +71,9 @@ object UpiIntentBuilder {
      * 2. 'pn'  — alphanumeric + spaces only; URI-encoded with %20 (not '+').
      * 3. 'am'  — exactly two decimal places (e.g. '500.00').
      * 4. 'cu'  — always 'INR'.
-     * 5. 'tn'  — ALWAYS OMITTED for P2P settlements.
-     *            BHIM rejects unsigned intents carrying 'tn' with
-     *            "This type of request is not supported".
-     *            Other apps (GPay, PhonePe, Paytm, MobiKwik, CRED) work
-     *            correctly without 'tn'.
+     * 5. 'tn'  — included when supplied.  It is a standard UPI payment
+     *            parameter; callers can deliberately choose the minimal variant
+     *            for a handler which rejects optional fields.
      * 6. 'tr'  — omitted unless explicitly provided for merchant flows.
      *            BHIM and MobiKwik treat 'tr' as a merchant-only field.
      * 7. 'mam' — never included (project requirement).
@@ -64,13 +84,18 @@ object UpiIntentBuilder {
         amountPaise: Long,
         note: String,
         transactionRef: String? = null,
-        targetPackage: String? = null
+        targetPackage: String? = null,
+        variant: UpiUriVariant = UpiUriVariant.STANDARD
     ): String {
-        require(UpiValidator.isValidUpiId(receiverUpiId)) { "Invalid receiver UPI ID: $receiverUpiId" }
+        val cleanUpi = receiverUpiId.trim().lowercase()
+        require(!cleanUpi.contains('?') && !cleanUpi.contains('&') && !cleanUpi.contains('=') && !cleanUpi.contains('#')) {
+            "Unsafe characters in receiver UPI ID"
+        }
+        require(UpiValidator.isValidUpiId(cleanUpi)) { "Invalid receiver UPI ID: $receiverUpiId" }
         require(amountPaise > 0L) { "Payment amount must be greater than zero" }
 
-        val amountRupees = amountPaise.toDouble() / 100.0
-        val formattedAmount = String.format(Locale.US, "%.2f", amountRupees)
+        // ✅ Avoid a floating-point round trip for money in an external payment URI.
+        val formattedAmount = "%d.%02d".format(Locale.US, amountPaise / 100L, amountPaise % 100L)
 
         // Sanitize Payee Name: alphanumeric and spaces only, max 50 characters (NPCI requirement)
         val cleanPn = receiverName.trim()
@@ -80,51 +105,64 @@ object UpiIntentBuilder {
             .take(50)
             .ifBlank { "Friend" }
 
-        val cleanUpi = receiverUpiId.trim().lowercase()
+        // ✅ Store query parameters in an ordered map so keys cannot duplicate.
+        val params = LinkedHashMap<String, String>()
+        params["pa"] = cleanUpi
+        params["pn"] = Uri.encode(cleanPn)
+        params["am"] = formattedAmount
+        params["cu"] = "INR"
 
-        // URI-encode the payee name for all apps (safe for BHIM too)
-        val pnValue = Uri.encode(cleanPn)
+        if (variant == UpiUriVariant.STANDARD) {
+            // ✅ Strip control/newline characters and URL-encode independently to prevent injection.
+            val cleanNote = note.trim()
+                .replace(Regex("""[\r\n\t]+"""), " ")
+                .replace(Regex("""\s+"""), " ")
+                .take(80)
+            if (cleanNote.isNotBlank()) {
+                params["tn"] = Uri.encode(cleanNote)
+            }
 
-        val sb = StringBuilder("upi://pay?")
-            .append("pa=").append(cleanUpi)
-            .append("&pn=").append(pnValue)
-            .append("&am=").append(formattedAmount)
-            .append("&cu=INR")
-
-        // 'tn' (transaction note) is ALWAYS OMITTED for P2P settlements.
-        //
-        // BHIM (NPCI) strictly enforces anti-phishing guidelines on external intents.
-        // Passing 'tn' in an unsigned P2P intent causes BHIM to reject the request with:
-        //   "This type of request is not supported"
-        //
-        // Previously, 'tn' was only stripped when targetPackage matched BHIM.
-        // This failed when the user opened BHIM via the system chooser (targetPackage=null)
-        // or when the BHIM package name didn't match the detection heuristic.
-        // By omitting 'tn' universally, the URI is safe regardless of which app opens it.
-        // All other major UPI apps (GPay, PhonePe, Paytm, MobiKwik, CRED) work correctly
-        // without 'tn' — they display their own default note or none.
-
-        // Only append tr if explicitly provided and non-blank (e.g., for verified merchant endpoints)
-        if (!transactionRef.isNullOrBlank()) {
-            val cleanTr = transactionRef.trim()
-                .replace(Regex("""[^a-zA-Z0-9]"""), "")
-                .take(35)
-            if (cleanTr.isNotBlank()) {
-                sb.append("&tr=").append(Uri.encode(cleanTr))
+            // Only append tr when explicitly supplied for verified merchant endpoints
+            if (!transactionRef.isNullOrBlank()) {
+                val cleanTr = transactionRef.trim()
+                    .replace(Regex("""[^a-zA-Z0-9]"""), "")
+                    .take(35)
+                if (cleanTr.isNotBlank()) {
+                    params["tr"] = Uri.encode(cleanTr)
+                }
             }
         }
 
-        return sb.toString()
+        return params.entries.joinToString(
+            prefix = "upi://pay?",
+            separator = "&"
+        ) { (k, v) -> "$k=$v" }
+    }
+
+    /**
+     * Builds the minimal interoperable NPCI URI (`pa`, `pn`, `am`, `cu` only) for controlled
+     * compatibility fallback when a PSP rejects optional fields such as `tn`.
+     */
+    fun buildMinimalPaymentUri(
+        receiverUpiId: String,
+        receiverName: String,
+        amountPaise: Long
+    ): String {
+        return buildUpiUri(
+            receiverUpiId = receiverUpiId,
+            receiverName = receiverName,
+            amountPaise = amountPaise,
+            note = "",
+            transactionRef = null,
+            variant = UpiUriVariant.MINIMAL
+        )
     }
 
     /**
      * Builds an ACTION_VIEW Intent targeting standard UPI handler applications.
      *
-     * No explicit Intent categories are added.  The Android framework automatically
-     * adds CATEGORY_DEFAULT during implicit-intent resolution.  Explicitly adding
-     * CATEGORY_DEFAULT caused BHIM (NPCI) to reject the intent in certain device
-     * configurations — removing it matches the standard pattern used by popular
-     * UPI integration libraries (EasyUpiPayment, upi_pay, etc.).
+     * No explicit Intent categories are added. The Android framework automatically
+     * adds CATEGORY_DEFAULT during implicit-intent resolution.
      */
     fun buildUpiIntent(
         receiverUpiId: String,
@@ -132,7 +170,8 @@ object UpiIntentBuilder {
         amountPaise: Long,
         note: String,
         transactionRef: String? = null,
-        targetPackage: String? = null
+        targetPackage: String? = null,
+        variant: UpiUriVariant = UpiUriVariant.STANDARD
     ): Intent {
         val uriString = buildUpiUri(
             receiverUpiId = receiverUpiId,
@@ -140,12 +179,14 @@ object UpiIntentBuilder {
             amountPaise = amountPaise,
             note = note,
             transactionRef = transactionRef,
-            targetPackage = targetPackage
+            targetPackage = targetPackage,
+            variant = variant
         )
         val intent = Intent(Intent.ACTION_VIEW, Uri.parse(uriString))
         if (!targetPackage.isNullOrBlank()) {
             intent.setPackage(targetPackage.trim())
         }
+        UpiDiagnostics.logIntentBuilt(Intent.ACTION_VIEW, targetPackage, uriString)
         return intent
     }
 
@@ -157,7 +198,8 @@ object UpiIntentBuilder {
         receiverUpiId: String,
         receiverName: String,
         amountPaise: Long,
-        note: String
+        note: String,
+        variant: UpiUriVariant = UpiUriVariant.STANDARD
     ): Intent {
         return buildUpiIntent(
             receiverUpiId = receiverUpiId,
@@ -165,32 +207,21 @@ object UpiIntentBuilder {
             amountPaise = amountPaise,
             note = note,
             transactionRef = null,
-            targetPackage = null
+            targetPackage = null,
+            variant = variant
         )
     }
 
     /**
-     * Derives a UPI Virtual Payment Address (VPA) from a phone number for the target app.
-     * - PhonePe: <cleanPhone>@ybl
-     * - BHIM: <cleanPhone>@upi
-     * - Default/Other: <cleanPhone>@upi (NPCI standard handle for mobile numbers)
+     * A phone number is not a VPA.  This legacy API deliberately fails rather than
+     * manufacturing a payee address which can send money to the wrong recipient.
      */
+    @Deprecated("Use a documented app-specific UPI Number flow or manual transfer")
     fun buildPhoneNumberVpa(phoneNumber: String, targetPackage: String? = null): String {
-        val cleanPhone = UpiValidator.cleanPhoneNumber(phoneNumber)
-            ?: throw IllegalArgumentException("Invalid phone number: $phoneNumber")
-        require(UpiValidator.isValidPhoneNumber(cleanPhone)) { "Invalid 10-digit phone number: $phoneNumber" }
-        return when (targetPackage?.trim()) {
-            PHONEPE_PACKAGE -> "${cleanPhone}@ybl"
-            BHIM_PACKAGE -> "${cleanPhone}@upi"
-            else -> "${cleanPhone}@upi"
-        }
+        throw UnsupportedOperationException("A mobile number cannot be converted into a UPI ID")
     }
 
-    /**
-     * Constructs a maximally-compatible UPI URI string targeting a phone number.
-     * Automatically pre-fills payee name, amount, and currency while strictly adhering
-     * to NPCI guidelines.
-     */
+    @Deprecated("A mobile number cannot be encoded as a UPI payee address")
     fun buildPhoneNumberUpiUri(
         phoneNumber: String,
         receiverName: String,
@@ -198,21 +229,10 @@ object UpiIntentBuilder {
         note: String = "RupeeFlow Settlement",
         targetPackage: String? = null
     ): String {
-        val vpa = buildPhoneNumberVpa(phoneNumber, targetPackage)
-        return buildUpiUri(
-            receiverUpiId = vpa,
-            receiverName = receiverName,
-            amountPaise = amountPaise,
-            note = note,
-            transactionRef = null,
-            targetPackage = targetPackage
-        )
+        throw UnsupportedOperationException("Use manual transfer for a phone-number-only recipient")
     }
 
-    /**
-     * Builds an explicit ACTION_VIEW Intent targeting PhonePe or BHIM using a phone-linked UPI VPA.
-     * Pre-fills amount, payee name, and INR currency.
-     */
+    @Deprecated("A mobile number cannot be encoded as a UPI payee address")
     fun buildPhoneNumberUpiIntent(
         phoneNumber: String,
         receiverName: String,
@@ -220,20 +240,12 @@ object UpiIntentBuilder {
         note: String = "RupeeFlow Settlement",
         targetPackage: String? = null
     ): Intent {
-        val vpa = buildPhoneNumberVpa(phoneNumber, targetPackage)
-        return buildUpiIntent(
-            receiverUpiId = vpa,
-            receiverName = receiverName,
-            amountPaise = amountPaise,
-            note = note,
-            transactionRef = null,
-            targetPackage = targetPackage
-        )
+        throw UnsupportedOperationException("Use manual transfer for a phone-number-only recipient")
     }
 
     /**
-     * Builds an explicit BHIM intent targeting in.org.npci.upiapp.
-     * Uses the standard minimal P2P URI without 'tn' or 'tr'.
+     * Builds an explicit BHIM intent targeting in.org.npci.upiapp using [UpiUriVariant.MINIMAL]
+     * (`pa`, `pn`, `am`, `cu` without optional `tn`/`tr`) for strict NPCI BHIM compatibility.
      */
     fun buildExplicitBhimIntent(
         receiverUpiId: String,
@@ -247,8 +259,92 @@ object UpiIntentBuilder {
             amountPaise = amountPaise,
             note = note,
             transactionRef = null,
-            targetPackage = BHIM_PACKAGE
+            targetPackage = BHIM_PACKAGE,
+            variant = UpiUriVariant.MINIMAL
         )
+    }
+
+    /**
+     * Builds the ordered fallback ladder of launchable intents for a validated UPI ID payment:
+     * 1. [UpiLaunchStrategy.STANDARD_TARGET] (selected app or implicit intent with `tn`)
+     * 2. [UpiLaunchStrategy.MINIMAL_TARGET] (minimal URI omitting `tn` for strict PSP handlers)
+     * 3. [UpiLaunchStrategy.GENERIC_CHOOSER] (system chooser without explicit package if targeted app fails)
+     */
+    fun buildFallbackLaunchLadder(
+        receiverUpiId: String,
+        receiverName: String,
+        amountPaise: Long,
+        note: String,
+        targetPackage: String? = null
+    ): List<UpiLaunchCandidate> {
+        val cleanPkg = targetPackage?.trim()?.takeIf { it.isNotBlank() }
+        val ladder = mutableListOf<UpiLaunchCandidate>()
+
+        val standardUri = buildStandardPaymentUri(
+            receiverUpiId = receiverUpiId,
+            receiverName = receiverName,
+            amountPaise = amountPaise,
+            description = note
+        )
+        val minimalUri = buildMinimalPaymentUri(
+            receiverUpiId = receiverUpiId,
+            receiverName = receiverName,
+            amountPaise = amountPaise
+        )
+
+        // Strict BHIM target prefers MINIMAL first, then GENERIC_CHOOSER
+        if (cleanPkg == BHIM_PACKAGE) {
+            ladder.add(
+                UpiLaunchCandidate(
+                    strategy = UpiLaunchStrategy.MINIMAL_TARGET,
+                    variant = UpiUriVariant.MINIMAL,
+                    targetPackage = cleanPkg,
+                    intent = Intent(Intent.ACTION_VIEW, Uri.parse(minimalUri)).apply { setPackage(cleanPkg) },
+                    uriString = minimalUri
+                )
+            )
+        } else {
+            ladder.add(
+                UpiLaunchCandidate(
+                    strategy = UpiLaunchStrategy.STANDARD_TARGET,
+                    variant = UpiUriVariant.STANDARD,
+                    targetPackage = cleanPkg,
+                    intent = Intent(Intent.ACTION_VIEW, Uri.parse(standardUri)).apply {
+                        if (cleanPkg != null) setPackage(cleanPkg)
+                    },
+                    uriString = standardUri
+                )
+            )
+            ladder.add(
+                UpiLaunchCandidate(
+                    strategy = UpiLaunchStrategy.MINIMAL_TARGET,
+                    variant = UpiUriVariant.MINIMAL,
+                    targetPackage = cleanPkg,
+                    intent = Intent(Intent.ACTION_VIEW, Uri.parse(minimalUri)).apply {
+                        if (cleanPkg != null) setPackage(cleanPkg)
+                    },
+                    uriString = minimalUri
+                )
+            )
+        }
+
+        if (cleanPkg != null) {
+            val genericChooser = Intent.createChooser(
+                Intent(Intent.ACTION_VIEW, Uri.parse(standardUri)),
+                "Pay using UPI"
+            )
+            ladder.add(
+                UpiLaunchCandidate(
+                    strategy = UpiLaunchStrategy.GENERIC_CHOOSER,
+                    variant = UpiUriVariant.STANDARD,
+                    targetPackage = null,
+                    intent = genericChooser,
+                    uriString = standardUri
+                )
+            )
+        }
+
+        return ladder
     }
 
     /**
@@ -310,7 +406,7 @@ object UpiIntentBuilder {
             )
         }.distinctBy { it.packageName }.toMutableList()
 
-        // Explicit check for known popular apps in case queryIntentActivities filtered them
+        // ✅ Verify known UPI packages actually resolve `upi://pay` before advertising them as handlers.
         val knownPackages = listOf(
             BHIM_PACKAGE to "BHIM",
             MOBIKWIK_PACKAGE to "MobiKwik",
@@ -322,24 +418,28 @@ object UpiIntentBuilder {
         for ((pkg, defaultName) in knownPackages) {
             if (discovered.none { it.packageName == pkg }) {
                 try {
-                    val appInfo = packageManager.getApplicationInfo(pkg, 0)
-                    val label = packageManager.getApplicationLabel(appInfo).toString()
-                    val icon = packageManager.getApplicationIcon(appInfo)
-                    discovered.add(
-                        UpiAppInfo(
-                            packageName = pkg,
-                            appName = label.ifBlank { defaultName },
-                            icon = icon,
-                            isBhim = pkg == BHIM_PACKAGE,
-                            isGooglePay = pkg == GOOGLE_PAY_PACKAGE,
-                            isPhonePe = pkg == PHONEPE_PACKAGE,
-                            isPaytm = pkg == PAYTM_PACKAGE,
-                            isMobiKwik = pkg == MOBIKWIK_PACKAGE,
-                            isCred = pkg == CRED_PACKAGE
+                    val pkgIntent = Intent(testIntent).setPackage(pkg)
+                    val pkgResolved = packageManager.queryIntentActivities(pkgIntent, PackageManager.MATCH_DEFAULT_ONLY)
+                    if (pkgResolved.isNotEmpty()) {
+                        val firstResolve = pkgResolved.first()
+                        val label = firstResolve.loadLabel(packageManager)?.toString()?.ifBlank { defaultName } ?: defaultName
+                        val icon = firstResolve.loadIcon(packageManager)
+                        discovered.add(
+                            UpiAppInfo(
+                                packageName = pkg,
+                                appName = label,
+                                icon = icon,
+                                isBhim = pkg == BHIM_PACKAGE,
+                                isGooglePay = pkg == GOOGLE_PAY_PACKAGE,
+                                isPhonePe = pkg == PHONEPE_PACKAGE,
+                                isPaytm = pkg == PAYTM_PACKAGE,
+                                isMobiKwik = pkg == MOBIKWIK_PACKAGE,
+                                isCred = pkg == CRED_PACKAGE
+                            )
                         )
-                    )
+                    }
                 } catch (_: Exception) {
-                    // App is not installed
+                    // Package does not advertise a verified UPI handler or is inaccessible
                 }
             }
         }
@@ -395,5 +495,103 @@ object UpiIntentBuilder {
         val timestamp = System.currentTimeMillis()
         val randomSuffix = Random.nextInt(1000, 9999)
         return "RF${timestamp}${randomSuffix}"
+    }
+
+    /**
+     * Builds the standard interoperable UPI URI. `tn` is included when the caller
+     * supplies a description; local internal identifiers are never sent as `tr`.
+     */
+    fun buildStandardPaymentUri(
+        receiverUpiId: String,
+        receiverName: String,
+        amountPaise: Long,
+        description: String = "",
+        transactionRef: String? = null,
+        merchantCode: String? = null
+    ): String {
+        return buildUpiUri(
+            receiverUpiId = receiverUpiId,
+            receiverName = receiverName,
+            amountPaise = amountPaise,
+            note = description,
+            // `transactionRef` is local correlation only for P2P; do not transmit it.
+            transactionRef = null
+        )
+    }
+
+    /**
+     * Builds a standard ACTION_VIEW Intent (targeting a specific UPI app if provided,
+     * otherwise leaving package null for the system UPI chooser).
+     */
+    fun buildStandardPaymentIntent(
+        receiverUpiId: String,
+        receiverName: String,
+        amountPaise: Long,
+        description: String = "",
+        transactionRef: String? = null,
+        merchantCode: String? = null,
+        targetPackage: String? = null,
+        variant: UpiUriVariant = UpiUriVariant.STANDARD
+    ): Intent {
+        val cleanPkg = targetPackage?.trim()?.takeIf { it.isNotBlank() }
+        val uriString = buildUpiUri(
+            receiverUpiId = receiverUpiId,
+            receiverName = receiverName,
+            amountPaise = amountPaise,
+            note = description,
+            // `transactionRef` is local correlation only for P2P; do not transmit it.
+            transactionRef = null,
+            targetPackage = cleanPkg,
+            variant = variant
+        )
+        return Intent(Intent.ACTION_VIEW, Uri.parse(uriString)).apply {
+            if (cleanPkg != null) {
+                setPackage(cleanPkg)
+            }
+        }
+    }
+
+    fun buildMinimalPaymentIntent(
+        receiverUpiId: String,
+        receiverName: String,
+        amountPaise: Long,
+        targetPackage: String? = null
+    ): Intent {
+        return buildStandardPaymentIntent(
+            receiverUpiId = receiverUpiId,
+            receiverName = receiverName,
+            amountPaise = amountPaise,
+            description = "",
+            targetPackage = targetPackage,
+            variant = UpiUriVariant.MINIMAL
+        )
+    }
+
+    fun buildPaymentChooserIntent(
+        receiverUpiId: String,
+        receiverName: String,
+        amountPaise: Long,
+        description: String = "",
+        transactionRef: String? = null,
+        merchantCode: String? = null,
+        targetPackage: String? = null,
+        chooserTitle: String = "Pay using UPI",
+        variant: UpiUriVariant = UpiUriVariant.STANDARD
+    ): Intent {
+        val baseIntent = buildStandardPaymentIntent(
+            receiverUpiId = receiverUpiId,
+            receiverName = receiverName,
+            amountPaise = amountPaise,
+            description = description,
+            transactionRef = transactionRef,
+            merchantCode = merchantCode,
+            targetPackage = targetPackage,
+            variant = variant
+        )
+        return if (!targetPackage.isNullOrBlank()) {
+            baseIntent
+        } else {
+            Intent.createChooser(baseIntent, chooserTitle)
+        }
     }
 }

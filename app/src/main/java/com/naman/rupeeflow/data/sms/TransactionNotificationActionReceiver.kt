@@ -131,6 +131,7 @@ class TransactionNotificationActionReceiver : BroadcastReceiver() {
 
         val title = when {
             !pending.detectedMerchant.isNullOrBlank() -> pending.detectedMerchant
+            !pending.detectedTitle.isNullOrBlank() -> pending.detectedTitle
             !pending.phoneNumber.isNullOrBlank() -> "Payment to ${pending.phoneNumber}"
             !pending.detectedBank.isNullOrBlank() -> pending.detectedBank
             else -> "Expense"

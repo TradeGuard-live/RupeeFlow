@@ -85,11 +85,28 @@ interface TransactionDao {
     @Query("UPDATE transactions SET transactionStatus = :status WHERE id = :id")
     suspend fun updateTransactionStatus(id: Long, status: TransactionStatus)
 
+    @Query("UPDATE transactions SET tagId = :tagId, updatedAt = :updatedAt WHERE id = :transactionId")
+    suspend fun updateTransactionTag(transactionId: Long, tagId: Long?, updatedAt: Long = System.currentTimeMillis())
+
+    @Query("UPDATE transactions SET tagId = NULL WHERE tagId = :tagId")
+    suspend fun clearTagFromTransactions(tagId: Long)
+
     @Query("SELECT * FROM transactions WHERE referenceNumber = :refNumber LIMIT 1")
     suspend fun findByReferenceNumber(refNumber: String): TransactionEntity?
 
     @Query("SELECT * FROM transactions WHERE upiReferenceNumber = :upiRef LIMIT 1")
     suspend fun findByUpiReferenceNumber(upiRef: String): TransactionEntity?
+
+    @Query("SELECT * FROM transactions WHERE internalTransactionId = :internalId LIMIT 1")
+    suspend fun findByInternalTransactionId(internalId: String): TransactionEntity?
+
+    @androidx.room.Transaction
+    @Query("SELECT * FROM transactions WHERE transactionStatus IN ('PENDING', 'FAILED', 'CANCELLED') ORDER BY transactionDate DESC, id DESC")
+    fun getUnconfirmedPaymentTransactions(): Flow<List<TransactionWithParticipants>>
+
+    @androidx.room.Transaction
+    @Query("SELECT * FROM transactions WHERE transactionStatus = 'PENDING' ORDER BY transactionDate DESC, id DESC")
+    suspend fun getPendingPaymentTransactionsList(): List<TransactionWithParticipants>
 
     @Query("SELECT * FROM transactions WHERE amountPaise = :amountPaise AND transactionDate BETWEEN :startMillis AND :endMillis")
     suspend fun findSimilarRecent(amountPaise: Long, startMillis: Long, endMillis: Long): List<TransactionEntity>
@@ -108,7 +125,7 @@ interface TransactionDao {
             OR (title IS NOT NULL AND LOWER(TRIM(title)) LIKE LOWER(TRIM(:merchant)) || '%')
         ) 
         AND categoryId > 0 
-        AND transactionStatus != 'IGNORED'
+        AND transactionStatus = 'ACTIVE'
         ORDER BY 
             CASE 
                 WHEN (merchantName IS NOT NULL AND LOWER(TRIM(merchantName)) = LOWER(TRIM(:merchant))) THEN 1

@@ -195,6 +195,7 @@ class PendingTransactionRepositoryImpl(
         detectedMerchant = detectedMerchant,
         rawMerchant = rawMerchant ?: detectedMerchant,
         merchantNormalized = merchantNormalized ?: detectedMerchant?.let { MerchantNormalizer.normalize(it).takeIf { n -> n.isNotBlank() } },
+        detectedTitle = detectedTitle,
         sourcePackage = sourcePackage,
         phoneNumber = phoneNumber,
         upiId = upiId,
@@ -210,7 +211,10 @@ class PendingTransactionRepositoryImpl(
         locationCapturedAt = locationCapturedAt,
         locationSource = locationSource,
         locationLabel = locationLabel,
-        googleMapsUrl = googleMapsUrl
+        googleMapsUrl = googleMapsUrl,
+        tagId = tagId,
+        verificationStatus = verificationStatus,
+        reviewReason = reviewReason
     )
 
     private fun PendingTransaction.toEntity() = PendingTransactionEntity(
@@ -222,6 +226,7 @@ class PendingTransactionRepositoryImpl(
         detectedMerchant = detectedMerchant,
         rawMerchant = rawMerchant ?: detectedMerchant,
         merchantNormalized = merchantNormalized ?: detectedMerchant?.let { MerchantNormalizer.normalize(it).takeIf { n -> n.isNotBlank() } },
+        detectedTitle = detectedTitle,
         sourcePackage = sourcePackage,
         phoneNumber = phoneNumber,
         upiId = upiId,
@@ -237,6 +242,9 @@ class PendingTransactionRepositoryImpl(
         locationCapturedAt = locationCapturedAt,
         locationSource = locationSource,
         locationLabel = locationLabel,
-        googleMapsUrl = googleMapsUrl
+        googleMapsUrl = googleMapsUrl,
+        tagId = tagId,
+        verificationStatus = verificationStatus,
+        reviewReason = reviewReason
     )
 }

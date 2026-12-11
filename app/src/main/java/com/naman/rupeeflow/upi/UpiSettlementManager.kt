@@ -21,7 +21,8 @@ class UpiSettlementManager(
 
     /**
      * Creates an INITIATED settlement record and builds the corresponding UPI payment Intent.
-     * Supports both standard UPI ID / VPA addresses and phone-linked VPAs for PhonePe and BHIM.
+     * Supports actual UPI IDs only. A phone-number-only recipient must use the
+     * separate manual-transfer flow; a number is never converted into a VPA.
      * The settlement does not affect the financial ledger while in INITIATED or PENDING status.
      */
     suspend fun initiateSettlement(
@@ -39,25 +40,17 @@ class UpiSettlementManager(
                 require(UpiValidator.isValidUpiId(clean)) { "Invalid custom UPI ID: $clean" }
                 clean
             }
-            !phoneNumber.isNullOrBlank() -> {
-                val cleanPhone = UpiValidator.cleanPhoneNumber(phoneNumber)
-                require(cleanPhone != null && UpiValidator.isValidPhoneNumber(cleanPhone)) {
-                    "Invalid recipient phone number: $phoneNumber"
-                }
-                UpiIntentBuilder.buildPhoneNumberVpa(cleanPhone, targetPackage)
-            }
+            !phoneNumber.isNullOrBlank() -> throw IllegalArgumentException(
+                "A mobile number is not a UPI ID. Open the selected app and enter the number manually."
+            )
             !friend.upiId.isNullOrBlank() -> {
                 val clean = friend.upiId.trim()
                 require(UpiValidator.isValidUpiId(clean)) { "Friend does not have a valid UPI ID" }
                 clean
             }
-            !friend.phoneNumber.isNullOrBlank() -> {
-                val cleanPhone = UpiValidator.cleanPhoneNumber(friend.phoneNumber)
-                require(cleanPhone != null && UpiValidator.isValidPhoneNumber(cleanPhone)) {
-                    "Friend does not have a valid UPI ID or phone number"
-                }
-                UpiIntentBuilder.buildPhoneNumberVpa(cleanPhone, targetPackage)
-            }
+            !friend.phoneNumber.isNullOrBlank() -> throw IllegalArgumentException(
+                "This recipient has a phone number but no verified UPI ID. Use manual transfer."
+            )
             else -> {
                 throw IllegalArgumentException("Friend does not have a valid UPI ID or phone number")
             }
@@ -127,11 +120,9 @@ class UpiSettlementManager(
 
         val cleanPhone = phoneNumber?.let { UpiValidator.cleanPhoneNumber(it) }
             ?: friend.phoneNumber?.let { UpiValidator.cleanPhoneNumber(it) }
-        val receiverIdentifier = if (cleanPhone != null) {
-            UpiIntentBuilder.buildPhoneNumberVpa(cleanPhone, targetPackage)
-        } else {
-            friend.upiId ?: friend.name
-        }
+        // ✅ Keep the VPA empty unless the friend supplied a real, validated VPA.
+        // The phone number is intentionally not persisted as a fabricated payment address.
+        val receiverIdentifier = friend.upiId?.trim()?.takeIf(UpiValidator::isValidUpiId)
 
         val transactionRef = UpiIntentBuilder.generateTransactionReference()
         val defaultNote = note?.trim()?.takeIf { it.isNotBlank() }
@@ -206,18 +197,23 @@ class UpiSettlementManager(
         var finalVerificationStatus = parsed.verificationStatus
         val approvalRef = parsed.approvalRefNo ?: parsed.txnId
 
-        // Supporting evidence check:
-        // If parsed status is not authoritative SUCCESS, check if an SMS or notification debit was captured
-        if (finalPaymentStatus != SettlementPaymentStatus.SUCCESS) {
-            val matchingDebit = recentDetectedDebits.firstOrNull { debit ->
-                debit.detectedType == TransactionType.EXPENSE &&
-                debit.detectedAmountPaise == existing.amountPaise &&
-                (System.currentTimeMillis() - debit.timestamp) < 180_000L // within last 3 minutes
+        // ✅ Only promote to AUTOMATIC_VERIFIED when corroborated by an authoritative bank debit
+        // matching both amount and normalized UTR/reference. Never trust external app callbacks alone.
+        val normApprovalRef = com.naman.rupeeflow.data.email.TransactionIngestionCoordinator.normalizeReference(approvalRef)
+        val bankMatched = if (!normApprovalRef.isNullOrBlank() && recentDetectedDebits.isNotEmpty()) {
+            recentDetectedDebits.any { det ->
+                val detRef = com.naman.rupeeflow.data.email.TransactionIngestionCoordinator.normalizeReference(
+                    det.upiReferenceNumber ?: det.referenceNumber
+                )
+                det.detectedAmountPaise == existing.amountPaise && detRef == normApprovalRef
             }
-            if (matchingDebit != null) {
-                finalPaymentStatus = SettlementPaymentStatus.SUCCESS
-                finalVerificationStatus = SettlementVerificationStatus.AUTOMATIC_VERIFIED
-            }
+        } else {
+            false
+        }
+
+        if (bankMatched) {
+            finalPaymentStatus = SettlementPaymentStatus.SUCCESS
+            finalVerificationStatus = SettlementVerificationStatus.AUTOMATIC_VERIFIED
         }
 
         val updated = existing.copy(
@@ -229,6 +225,14 @@ class UpiSettlementManager(
         )
 
         settlementRepository.updateSettlement(updated)
+
+        UpiDiagnostics.logStateTransition(
+            entityType = "Settlement",
+            recordId = updated.id,
+            fromState = existing.upiPaymentStatus.name,
+            toState = "${updated.upiPaymentStatus.name}/${updated.upiVerificationStatus.name}",
+            reason = if (bankMatched) "Matched supplied bank debit UTR" else "External UPI app callback"
+        )
 
         UpiDiagnostics.logLedgerSafety(
             settlementId = updated.id,
@@ -406,9 +410,6 @@ class UpiSettlementManager(
         }
         if (directionMatches.isEmpty()) return null
 
-        var bestCandidate: Settlement? = null
-        var bestScore = -1
-
         val extractedFromContent = rawContent?.let {
             com.naman.rupeeflow.data.sms.parser.ReferenceExtractor.extractUpiReference(it)
                 ?: com.naman.rupeeflow.data.sms.parser.ReferenceExtractor.extract(it)
@@ -416,60 +417,80 @@ class UpiSettlementManager(
         val ref = upiReferenceNumber?.trim()?.takeIf { it.isNotBlank() }
             ?: referenceNumber?.trim()?.takeIf { it.isNotBlank() }
             ?: extractedFromContent?.trim()?.takeIf { it.isNotBlank() }
-        val payeeText = listOfNotNull(merchantOrPayee, senderUpiId, rawContent).joinToString(" ").lowercase()
-
-        for (candidate in directionMatches) {
-            var score = 0
-            val friendId = candidate.receiverId ?: candidate.payerId
-            val friend = friendId?.let { friendRepository?.getFriendById(it) }
-
-            // Reference match
-            val candidateRef = candidate.referenceNumber ?: candidate.upiTransactionRef
-            if (ref != null && candidateRef != null) {
-                if (ref.equals(candidateRef, ignoreCase = true) ||
-                    (rawContent != null && rawContent.contains(candidateRef, ignoreCase = true))) {
-                    score += 100
-                }
-            }
-
-            // Payee / UPI ID match
-            if (friend != null) {
-                val friendUpi = friend.upiId?.lowercase()?.trim()
-                val friendName = friend.name.lowercase().trim()
-                val friendPhone = friend.phoneNumber?.trim()
-
-                if (!friendUpi.isNullOrBlank() && payeeText.contains(friendUpi)) {
-                    score += 60
-                }
-                if (friendName.isNotBlank() && payeeText.contains(friendName)) {
-                    score += 40
-                }
-                if (!friendPhone.isNullOrBlank() && payeeText.contains(friendPhone)) {
-                    score += 30
-                }
-            }
-
-            // Time proximity
-            val timeDiffMs = kotlin.math.abs(timestamp - candidate.createdAt)
-            if (timeDiffMs <= 3 * 60 * 1000L) {
-                score += 30
-            } else if (timeDiffMs <= 15 * 60 * 1000L) {
-                score += 15
-            }
-
-            if (directionMatches.size == 1 && timeDiffMs <= 15 * 60 * 1000L) {
-                score += 20
-            }
-
-            if (score > bestScore) {
-                bestScore = score
-                bestCandidate = candidate
-            }
+        // ✅ Never auto-verify when no bank reference/UTR exists on the incoming transaction.
+        if (ref.isNullOrBlank()) {
+            UpiDiagnostics.logReconciliationResult("Settlement", "BANK_ALERT", false, reason = "Missing bank reference/UTR")
+            return null
         }
 
-        if (bestCandidate == null || bestScore < 20) return null
+        val normRef = com.naman.rupeeflow.data.email.TransactionIngestionCoordinator.normalizeReference(ref)
+            ?: return null
+        val matchCandidates = directionMatches.map { candidate ->
+            val friendId = candidate.receiverId ?: candidate.payerId
+            val friend = if (friendId != null) friendRepository?.getFriendById(friendId) else null
+            val expectedVpa = (candidate.upiReceiverVpa ?: candidate.upiPayerVpa ?: friend?.upiId)
+                ?.trim()?.lowercase()?.takeIf { it.isNotBlank() }
+            val expectedName = (friend?.upiVerifiedName ?: friend?.name
+                ?: candidate.notes?.substringAfter(" to ", "")?.ifBlank { candidate.notes.substringAfter(" from ", "") })
+                ?.trim().orEmpty()
+            val knownRefs = setOfNotNull(
+                com.naman.rupeeflow.data.email.TransactionIngestionCoordinator.normalizeReference(candidate.upiTransactionRef),
+                com.naman.rupeeflow.data.email.TransactionIngestionCoordinator.normalizeReference(candidate.referenceNumber)
+            )
+            val isLocalPlaceholderOnly = candidate.upiPaymentStatus == SettlementPaymentStatus.INITIATED ||
+                setOfNotNull(candidate.upiTransactionRef, candidate.referenceNumber)
+                    .all { it.startsWith("RF", ignoreCase = true) || it.startsWith("REF", ignoreCase = true) }
 
-        val finalRef = ref ?: extractedFromContent ?: bestCandidate.referenceNumber ?: bestCandidate.upiTransactionRef
+            com.naman.rupeeflow.domain.matching.MatchCandidate(
+                id = candidate.id.toString(),
+                amountPaise = candidate.amountPaise,
+                timestampMillis = candidate.settlementDate.takeIf { it > 0L } ?: candidate.createdAt,
+                knownRefsNormalized = knownRefs,
+                hasOnlyLocalPlaceholderRef = isLocalPlaceholderOnly,
+                expectedVpa = expectedVpa,
+                expectedCounterpartyName = expectedName
+            )
+        }
+
+        val decision = com.naman.rupeeflow.domain.matching.TransactionMatchingEngine.evaluate(
+            amountPaise = amountPaise,
+            incomingRefsNormalized = setOf(normRef),
+            merchantOrPayee = merchantOrPayee,
+            senderUpiId = senderUpiId,
+            rawContent = rawContent,
+            timestampMillis = timestamp,
+            candidates = matchCandidates
+        )
+
+        val matchedId = when (decision) {
+            is com.naman.rupeeflow.domain.matching.BankMatchDecision.ExactUtrMatch -> decision.candidateId.toLong()
+            is com.naman.rupeeflow.domain.matching.BankMatchDecision.CorroboratedMatch -> decision.candidateId.toLong()
+            is com.naman.rupeeflow.domain.matching.BankMatchDecision.AmbiguousNeedsReview -> {
+                // ✅ Flag ambiguous same-amount pending settlements as NEEDS_REVIEW rather than guessing.
+                for (idStr in decision.candidateIds) {
+                    val cId = idStr.toLongOrNull() ?: continue
+                    val cand = directionMatches.firstOrNull { it.id == cId } ?: continue
+                    if (cand.upiVerificationStatus != SettlementVerificationStatus.NEEDS_REVIEW) {
+                        settlementRepository.updateSettlement(
+                            cand.copy(
+                                upiPaymentStatus = SettlementPaymentStatus.PENDING_VERIFICATION,
+                                upiVerificationStatus = SettlementVerificationStatus.NEEDS_REVIEW
+                            )
+                        )
+                    }
+                    UpiDiagnostics.logCandidateRejection("Settlement", cId, decision.reason)
+                }
+                UpiDiagnostics.logReconciliationResult("Settlement", "BANK_ALERT", false, reason = decision.reason)
+                return null
+            }
+            is com.naman.rupeeflow.domain.matching.BankMatchDecision.NoMatch -> {
+                UpiDiagnostics.logReconciliationResult("Settlement", "BANK_ALERT", false, reason = decision.reason)
+                return null
+            }
+        }
+        val bestCandidate = directionMatches.first { it.id == matchedId }
+
+        val finalRef = ref
         val updated = bestCandidate.copy(
             upiPaymentStatus = SettlementPaymentStatus.SUCCESS,
             upiVerificationStatus = SettlementVerificationStatus.AUTOMATIC_VERIFIED,
@@ -481,10 +502,11 @@ class UpiSettlementManager(
 
         settlementRepository.updateSettlement(updated)
 
+        UpiDiagnostics.logReconciliationResult("Settlement", "BANK_ALERT", true, updated.id, "Matched bank UTR safely")
         UpiDiagnostics.logLedgerSafety(
             settlementId = updated.id,
             affectsLedger = updated.affectsLedger,
-            reason = "Auto-reconciled via SMS/Notification matching score $bestScore (Ref: $finalRef)"
+            reason = "Auto-reconciled through authoritative bank UTR verification"
         )
 
         if (updated.affectsLedger && updated.groupId != null && groupActivityRepository != null) {

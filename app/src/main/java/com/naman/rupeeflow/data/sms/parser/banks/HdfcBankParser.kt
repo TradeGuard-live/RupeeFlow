@@ -32,7 +32,7 @@ class HdfcBankParser : BankMessageParser {
     )
 
     private val ACCOUNT_PATTERN = Pattern.compile(
-        "(?i)(?:a/c|acct|account|card)\\s*(?:no\\.?)?\\s*(?:ending\\s*(?:with|in)?\\s*)?[xX*]*(\\d{3,4})"
+        "(?i)(?:a/c|acct|account|card)\\s*(?:no\\.?)?\\s*[:\\-#]*\\s*(?:ending\\s*(?:with|in)?\\s*)?[xX*]*(\\d{3,4})"
     )
 
     private val MERCHANT_PATTERNS = listOf(
@@ -118,7 +118,9 @@ class HdfcBankParser : BankMessageParser {
         // 4. Standard transactions
         val hasDebit = lower.contains("debited") || lower.contains("spent") ||
                 lower.contains("paid") || lower.contains("withdrawn") ||
-                lower.contains("sent") || lower.contains("deducted")
+                lower.contains("sent") || lower.contains("deducted") ||
+                lower.contains("thank you for using") || lower.contains("used at") ||
+                lower.contains("purchase of")
         val hasCredit = lower.contains("credited") || lower.contains("received") ||
                 lower.contains("deposited") || lower.contains("refund") || lower.contains("reversed")
 
@@ -139,6 +141,7 @@ class HdfcBankParser : BankMessageParser {
         }
 
         val recipient = com.naman.rupeeflow.data.sms.parser.PaymentRecipientExtractor.extract(trimmed)
+        val primaryRef = upiRef ?: refNumber
         return ParsedSmsResult(
             isValidTransaction = true,
             amountPaise = amountPaise,
@@ -148,8 +151,8 @@ class HdfcBankParser : BankMessageParser {
             merchant = recipient.merchantName ?: extractMerchant(trimmed),
             phoneNumber = recipient.phoneNumber,
             upiId = recipient.upiId,
-            referenceNumber = refNumber,
-            upiReferenceNumber = upiRef,
+            referenceNumber = primaryRef,
+            upiReferenceNumber = upiRef ?: primaryRef,
             paymentMethod = paymentMethod,
             timestamp = timestamp,
             rawSender = sender,

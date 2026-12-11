@@ -45,7 +45,8 @@ fun OverviewScreen(
     onNavigateToExpenseGroups: () -> Unit = {},
     onNavigateToReports: () -> Unit = {},
     onNavigateToCalendar: () -> Unit = {},
-    onNavigateToSavingsGoals: () -> Unit = {}
+    onNavigateToSavingsGoals: () -> Unit = {},
+    onNavigateToUpiPayment: () -> Unit = {}
 ) {
     val state by viewModel.uiState.collectAsState()
 
@@ -169,6 +170,13 @@ fun OverviewScreen(
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     QuickActionPill(
+                        label = if (state.pendingUpiPaymentsCount > 0) "Pay UPI (${state.pendingUpiPaymentsCount})" else "Pay UPI",
+                        icon = Icons.Default.Payments,
+                        accentColor = EmeraldMint,
+                        backgroundColor = Color(0xFFD1FAE5),
+                        onClick = onNavigateToUpiPayment
+                    )
+                    QuickActionPill(
                         label = "Add Expense",
                         icon = Icons.Default.AddCircleOutline,
                         accentColor = Color(0xFFF58B72),
@@ -241,8 +249,13 @@ fun OverviewScreen(
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
+                                val detectedTitle = when (pending.source) {
+                                    com.naman.rupeeflow.domain.model.TransactionSource.EMAIL -> "Email Transaction Detected"
+                                    com.naman.rupeeflow.domain.model.TransactionSource.NOTIFICATION -> "App Notification Detected"
+                                    else -> "SMS Transaction Detected"
+                                }
                                 Text(
-                                    text = "SMS Transaction Detected",
+                                    text = detectedTitle,
                                     style = MaterialTheme.typography.labelSmall,
                                     color = if (isDark) AmberGold else Color(0xFFD97706),
                                     fontWeight = FontWeight.Bold
@@ -291,7 +304,6 @@ fun OverviewScreen(
 
             // Income & Estimated Savings Row
             item {
-                val estimatedSavings = maxOf(0L, state.summary.totalIncomeThisMonthPaise - state.summary.totalExpenseThisMonthPaise)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
@@ -304,7 +316,7 @@ fun OverviewScreen(
                     )
                     MiniStatCard(
                         title = "Estimated Savings",
-                        amountFormatted = CurrencyUtils.formatPaiseToRupees(estimatedSavings),
+                        amountFormatted = CurrencyUtils.formatPaiseToRupees(state.summary.totalSavingsPaise),
                         accentColor = if (isDark) VibrantCyan else Color(0xFF0284C7),
                         modifier = Modifier.weight(1f)
                     )

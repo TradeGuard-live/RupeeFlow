@@ -5,6 +5,8 @@ import android.content.Context
 import android.content.Intent
 import android.provider.Telephony
 import com.naman.rupeeflow.RupeeFlowApplication
+import com.naman.rupeeflow.data.email.IngestionOutcome
+import com.naman.rupeeflow.data.email.TransactionIngestionCoordinator
 import com.naman.rupeeflow.data.local.entity.PendingTransactionEntity
 import com.naman.rupeeflow.domain.matching.MerchantNormalizer
 import com.naman.rupeeflow.domain.model.PendingStatus
@@ -23,7 +25,6 @@ class SmsReceiver : BroadcastReceiver() {
         if (messages.isNullOrEmpty()) return
 
         val app = context.applicationContext as? RupeeFlowApplication ?: return
-        val pendingRepo = app.appContainer.pendingTransactionRepository
         val userPrefsRepo = app.appContainer.userPreferencesRepository
 
         // Reconstruct multi-part SMS if needed
@@ -58,18 +59,6 @@ class SmsReceiver : BroadcastReceiver() {
 
                 if (!parseResult.isValidTransaction && !isUnknownCandidate) return@launch
 
-                // Context-aware duplicate detection
-                val isDup = pendingRepo.isDuplicate(
-                    amountPaise = parseResult.amountPaise,
-                    timestamp = parseResult.timestamp,
-                    refNumber = parseResult.referenceNumber,
-                    merchant = parseResult.merchant,
-                    bank = parseResult.bankName,
-                    accountLast4 = parseResult.accountLast4,
-                    rawContent = fullBody
-                )
-                if (isDup) return@launch
-
                 // Location capture on detection (if opted in or permission granted)
                 val capturedLocation = when {
                     prefs.locationCaptureMode == com.naman.rupeeflow.domain.model.LocationCaptureMode.OFF -> {
@@ -84,31 +73,8 @@ class SmsReceiver : BroadcastReceiver() {
                     else -> null
                 }
 
-                // Reconcile against pending Split Pro QR/UPI settlement session if present
-                val reconciledSettlement = if (parseResult.isValidTransaction) {
-                    try {
-                        app.appContainer.upiSettlementManager.reconcileIncomingTransaction(
-                            amountPaise = parseResult.amountPaise,
-                            type = parseResult.type,
-                            referenceNumber = parseResult.referenceNumber,
-                            upiReferenceNumber = parseResult.upiReferenceNumber,
-                            merchantOrPayee = parseResult.merchant,
-                            senderUpiId = parseResult.upiId,
-                            timestamp = parseResult.timestamp,
-                            rawContent = fullBody
-                        )
-                    } catch (_: Exception) {
-                        null
-                    }
-                } else null
+                val pendingStatus = if (parseResult.isValidTransaction) PendingStatus.PENDING else PendingStatus.UNKNOWN
 
-                val pendingStatus = when {
-                    reconciledSettlement != null -> PendingStatus.RESOLVED
-                    parseResult.isValidTransaction -> PendingStatus.PENDING
-                    else -> PendingStatus.UNKNOWN
-                }
-
-                // Save as PendingTransaction with sanitized content and location
                 val entity = PendingTransactionEntity(
                     detectedAmountPaise = parseResult.amountPaise,
                     detectedType = parseResult.type,
@@ -117,6 +83,7 @@ class SmsReceiver : BroadcastReceiver() {
                     detectedMerchant = parseResult.merchant,
                     rawMerchant = parseResult.merchant,
                     merchantNormalized = MerchantNormalizer.normalize(parseResult.merchant).takeIf { it.isNotBlank() },
+                    detectedTitle = parseResult.suggestedTitle ?: parseResult.merchant,
                     sourcePackage = null,
                     phoneNumber = parseResult.phoneNumber,
                     upiId = parseResult.upiId,
@@ -135,22 +102,30 @@ class SmsReceiver : BroadcastReceiver() {
                     googleMapsUrl = capturedLocation?.googleMapsUrl
                 )
 
-                val pendingId = com.naman.rupeeflow.data.email.TransactionIngestionCoordinator(app.appContainer.database).insertIfNew(entity) ?: return@launch
-                com.naman.rupeeflow.location.LocationDiagnostics.logDatabaseSave(true, pendingId)
-                if (capturedLocation != null) {
-                    com.naman.rupeeflow.location.LocationDiagnostics.logAssociationSucceeded(pendingId)
-                }
+                val coordinator = TransactionIngestionCoordinator(app.appContainer.database)
+                val outcome = coordinator.ingestDetectedTransaction(
+                    pending = entity,
+                    upiSettlementManager = app.appContainer.upiSettlementManager,
+                    upiPaymentReconciler = app.appContainer.upiPaymentReconciler
+                )
+                com.naman.rupeeflow.data.email.GmailSyncScheduler.recordSmsTransactionDetected(context, parseResult.timestamp)
 
-                // Trigger notification only for valid transactions needing review
-                if (pendingStatus == PendingStatus.PENDING) {
-                    TransactionNotificationHelper.showPendingTransactionNotification(
-                        context = context,
-                        pendingId = pendingId,
-                        amountPaise = parseResult.amountPaise,
-                        merchantOrBank = parseResult.merchant ?: parseResult.bankName,
-                        phoneNumber = parseResult.phoneNumber,
-                        upiId = parseResult.upiId
-                    )
+                if (outcome is IngestionOutcome.InsertedPending) {
+                    com.naman.rupeeflow.location.LocationDiagnostics.logDatabaseSave(true, outcome.pendingId)
+                    if (capturedLocation != null) {
+                        com.naman.rupeeflow.location.LocationDiagnostics.logAssociationSucceeded(outcome.pendingId)
+                    }
+                    if (outcome.status == PendingStatus.PENDING) {
+                        TransactionNotificationHelper.showPendingTransactionNotification(
+                            context = context,
+                            pendingId = outcome.pendingId,
+                            amountPaise = parseResult.amountPaise,
+                            merchantOrBank = parseResult.merchant ?: parseResult.bankName,
+                            phoneNumber = parseResult.phoneNumber,
+                            upiId = parseResult.upiId,
+                            source = TransactionSource.SMS
+                        )
+                    }
                 }
             } catch (_: Exception) {
                 // Safeguard against unhandled exceptions during background processing

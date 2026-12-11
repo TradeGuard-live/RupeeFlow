@@ -32,6 +32,9 @@ interface TransactionRepository {
     suspend fun getLatestLocationByMerchant(merchantName: String): TransactionLocation? = null
     suspend fun getLatestCategoryForMerchant(merchant: String): Long? = null
     suspend fun clearAllLocations()
+    fun getUnconfirmedPaymentTransactions(): Flow<List<Transaction>> = kotlinx.coroutines.flow.flowOf(emptyList())
+    suspend fun getPendingPaymentTransactionsList(): List<Transaction> = emptyList()
+    suspend fun findByInternalTransactionId(internalId: String): Transaction? = null
     // Contextual duplicate check: does NOT reject transactions based solely on matching amount
     suspend fun isDuplicate(
         amountPaise: Long,
@@ -47,18 +50,22 @@ class TransactionRepositoryImpl(
     private val categoryDao: CategoryDao,
     private val friendDao: FriendDao,
     private val context: Context? = null,
-    private val merchantPreferenceRepository: MerchantPreferenceRepository? = null
+    private val merchantPreferenceRepository: MerchantPreferenceRepository? = null,
+    private val tagDao: com.naman.rupeeflow.data.local.dao.TagDao? = null
 ) : TransactionRepository {
 
     override fun getAllTransactions(): Flow<List<Transaction>> {
+        val tagsFlow = tagDao?.getAllTags() ?: kotlinx.coroutines.flow.flowOf(emptyList())
         return combine(
             transactionDao.getAllTransactions(),
             categoryDao.getAllCategories(),
-            friendDao.getAllFriends()
-        ) { rawTxns, categories, friends ->
+            friendDao.getAllFriends(),
+            tagsFlow
+        ) { rawTxns, categories, friends, tags ->
             val catMap = categories.associateBy { it.id }
             val friendMap = friends.associateBy { it.id }
-            rawTxns.map { it.toDomain(catMap, friendMap) }
+            val tagMap = tags.associateBy { it.id }
+            rawTxns.map { it.toDomain(catMap, friendMap, tagMap) }
         }
     }
 
@@ -66,18 +73,22 @@ class TransactionRepositoryImpl(
         val rawTxns = transactionDao.getAllTransactionsList()
         val catMap = categoryDao.getAllCategoriesList().associateBy { it.id }
         val friendMap = friendDao.getAllFriendsList().associateBy { it.id }
-        return rawTxns.map { it.toDomain(catMap, friendMap) }
+        val tagMap = tagDao?.getAllTagsList()?.associateBy { it.id } ?: emptyMap()
+        return rawTxns.map { it.toDomain(catMap, friendMap, tagMap) }
     }
 
     override fun getTransactionsByStatus(status: TransactionStatus): Flow<List<Transaction>> {
+        val tagsFlow = tagDao?.getAllTags() ?: kotlinx.coroutines.flow.flowOf(emptyList())
         return combine(
             transactionDao.getTransactionsByStatus(status),
             categoryDao.getAllCategories(),
-            friendDao.getAllFriends()
-        ) { rawTxns, categories, friends ->
+            friendDao.getAllFriends(),
+            tagsFlow
+        ) { rawTxns, categories, friends, tags ->
             val catMap = categories.associateBy { it.id }
             val friendMap = friends.associateBy { it.id }
-            rawTxns.map { it.toDomain(catMap, friendMap) }
+            val tagMap = tags.associateBy { it.id }
+            rawTxns.map { it.toDomain(catMap, friendMap, tagMap) }
         }
     }
 
@@ -86,32 +97,39 @@ class TransactionRepositoryImpl(
         val cat = categoryDao.getCategoryById(raw.transaction.categoryId)
         val friendMap = friendDao.getAllFriendsList().associateBy { it.id }
         val catMap = if (cat != null) mapOf(cat.id to cat) else emptyMap()
-        return raw.toDomain(catMap, friendMap)
+        val tagMap = tagDao?.getAllTagsList()?.associateBy { it.id } ?: emptyMap()
+        return raw.toDomain(catMap, friendMap, tagMap)
     }
 
     override fun getTransactionByIdFlow(id: Long): Flow<Transaction?> {
+        val tagsFlow = tagDao?.getAllTags() ?: kotlinx.coroutines.flow.flowOf(emptyList())
         return combine(
             transactionDao.getTransactionByIdFlow(id),
             categoryDao.getAllCategories(),
-            friendDao.getAllFriends()
-        ) { raw, categories, friends ->
+            friendDao.getAllFriends(),
+            tagsFlow
+        ) { raw, categories, friends, tags ->
             raw?.let {
                 val catMap = categories.associateBy { it.id }
                 val friendMap = friends.associateBy { it.id }
-                it.toDomain(catMap, friendMap)
+                val tagMap = tags.associateBy { it.id }
+                it.toDomain(catMap, friendMap, tagMap)
             }
         }
     }
 
     override fun getTransactionsForExpenseGroup(expenseGroupId: Long): Flow<List<Transaction>> {
+        val tagsFlow = tagDao?.getAllTags() ?: kotlinx.coroutines.flow.flowOf(emptyList())
         return combine(
             transactionDao.getTransactionsForExpenseGroup(expenseGroupId),
             categoryDao.getAllCategories(),
-            friendDao.getAllFriends()
-        ) { rawTxns, categories, friends ->
+            friendDao.getAllFriends(),
+            tagsFlow
+        ) { rawTxns, categories, friends, tags ->
             val catMap = categories.associateBy { it.id }
             val friendMap = friends.associateBy { it.id }
-            rawTxns.map { it.toDomain(catMap, friendMap) }
+            val tagMap = tags.associateBy { it.id }
+            rawTxns.map { it.toDomain(catMap, friendMap, tagMap) }
         }
     }
 
@@ -119,7 +137,8 @@ class TransactionRepositoryImpl(
         val rawTxns = transactionDao.getTransactionsForExpenseGroupList(expenseGroupId)
         val catMap = categoryDao.getAllCategoriesList().associateBy { it.id }
         val friendMap = friendDao.getAllFriendsList().associateBy { it.id }
-        return rawTxns.map { it.toDomain(catMap, friendMap) }
+        val tagMap = tagDao?.getAllTagsList()?.associateBy { it.id } ?: emptyMap()
+        return rawTxns.map { it.toDomain(catMap, friendMap, tagMap) }
     }
 
     // Atomic save/edit preserving id and createdAt, updating updatedAt
@@ -196,6 +215,20 @@ class TransactionRepositoryImpl(
             allocationEntities,
             itemsWithAllocations
         )
+        if (tagDao != null) {
+            tagDao.clearTransactionTags(result)
+            val resolvedTagId = transaction.tagId ?: transaction.tag?.id
+            if (resolvedTagId != null) {
+                tagDao.upsertTransactionTag(
+                    com.naman.rupeeflow.data.local.entity.TransactionTagEntity(
+                        transactionId = result,
+                        tagId = resolvedTagId,
+                        isPrimary = true,
+                        assignedAt = System.currentTimeMillis()
+                    )
+                )
+            }
+        }
 
         // Automatically learn merchant-category association
         val merchantToLearn = transaction.merchantName?.trim()?.ifBlank { null }
@@ -248,6 +281,30 @@ class TransactionRepositoryImpl(
         transactionDao.clearAllLocations()
     }
 
+    override fun getUnconfirmedPaymentTransactions(): Flow<List<Transaction>> {
+        return combine(
+            transactionDao.getUnconfirmedPaymentTransactions(),
+            categoryDao.getAllCategories(),
+            friendDao.getAllFriends()
+        ) { rawTxns, categories, friends ->
+            val catMap = categories.associateBy { it.id }
+            val friendMap = friends.associateBy { it.id }
+            rawTxns.map { it.toDomain(catMap, friendMap) }
+        }
+    }
+
+    override suspend fun getPendingPaymentTransactionsList(): List<Transaction> {
+        val rawTxns = transactionDao.getPendingPaymentTransactionsList()
+        val catMap = categoryDao.getAllCategoriesList().associateBy { it.id }
+        val friendMap = friendDao.getAllFriendsList().associateBy { it.id }
+        return rawTxns.map { it.toDomain(catMap, friendMap) }
+    }
+
+    override suspend fun findByInternalTransactionId(internalId: String): Transaction? {
+        val entity = transactionDao.findByInternalTransactionId(internalId) ?: return null
+        return getTransactionById(entity.id)
+    }
+
     // Context-aware duplicate check: prefers exact reference/UTR and matches merchant or title,
     // never rejecting legitimate purchases with identical amounts
     override suspend fun isDuplicate(
@@ -266,6 +323,9 @@ class TransactionRepositoryImpl(
         val recent = transactionDao.findSimilarRecent(amountPaise, timestamp - window, timestamp + window)
 
         for (item in recent) {
+            if (item.transactionStatus == TransactionStatus.FAILED || item.transactionStatus == TransactionStatus.CANCELLED) {
+                continue
+            }
             val itemRef = item.upiReferenceNumber ?: item.referenceNumber
             // If both transactions have references and they differ, they are distinct transactions!
             if (!refNumber.isNullOrBlank() && !itemRef.isNullOrBlank() && !refNumber.equals(itemRef, ignoreCase = true)) {
@@ -305,11 +365,24 @@ class TransactionRepositoryImpl(
 
     private fun TransactionWithParticipants.toDomain(
         categoryMap: Map<Long, com.naman.rupeeflow.data.local.entity.CategoryEntity>,
-        friendMap: Map<Long, com.naman.rupeeflow.data.local.entity.FriendEntity>
+        friendMap: Map<Long, com.naman.rupeeflow.data.local.entity.FriendEntity>,
+        tagMap: Map<Long, com.naman.rupeeflow.data.local.entity.TagEntity> = emptyMap()
     ): Transaction {
         val catEntity = categoryMap[transaction.categoryId]
         val categoryDomain = catEntity?.let {
             Category(it.id, it.name, it.iconName, it.colorHex, it.isDefault)
+        }
+        val tagEntity = transaction.tagId?.let { tagMap[it] }
+        val tagDomain = tagEntity?.let {
+            Tag(
+                id = it.id,
+                name = it.name,
+                normalizedName = it.normalizedName,
+                colorHex = it.colorHex,
+                isDefault = it.isDefault,
+                createdAt = it.createdAt,
+                updatedAt = it.updatedAt
+            )
         }
 
         val payerName = transaction.paidByFriendId?.let { friendMap[it]?.name } ?: "Me"
@@ -402,6 +475,13 @@ class TransactionRepositoryImpl(
             spreadEndDate = transaction.spreadEndDate,
             allocations = allocationDomains,
             items = itemDomains,
+            internalTransactionId = transaction.internalTransactionId,
+            reconciliationSource = transaction.reconciliationSource,
+            reconciledAt = transaction.reconciledAt,
+            bankConfirmationArrived = transaction.bankConfirmationArrived,
+            upiFailureReason = transaction.upiFailureReason,
+            tagId = transaction.tagId,
+            tag = tagDomain,
             createdAt = transaction.createdAt,
             updatedAt = transaction.updatedAt
         )
@@ -444,6 +524,12 @@ class TransactionRepositoryImpl(
         spreadDurationDays = spreadDurationDays,
         spreadStartDate = spreadStartDate,
         spreadEndDate = spreadEndDate,
+        internalTransactionId = internalTransactionId,
+        reconciliationSource = reconciliationSource,
+        reconciledAt = reconciledAt,
+        bankConfirmationArrived = bankConfirmationArrived,
+        upiFailureReason = upiFailureReason,
+        tagId = tagId ?: tag?.id,
         createdAt = createdAt,
         updatedAt = System.currentTimeMillis()
     )

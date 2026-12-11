@@ -84,146 +84,37 @@ class PhoneNumberPaymentTest {
         assertEquals("+91 98765 43210", UpiValidator.formatPhoneDisplay("+91 98765-43210"))
     }
 
-    // 4. PhonePe VPA derivation
+    // 4. A mobile number must never be fabricated into a VPA.
     @Test
-    fun test04_phonePeVpaDerivation() {
-        val phonePeVpa = UpiIntentBuilder.buildPhoneNumberVpa("9876543210", UpiIntentBuilder.PHONEPE_PACKAGE)
-        assertEquals("9876543210@ybl", phonePeVpa)
-
-        val withPrefix = UpiIntentBuilder.buildPhoneNumberVpa("+91 98765 43210", UpiIntentBuilder.PHONEPE_PACKAGE)
-        assertEquals("9876543210@ybl", withPrefix)
+    fun test04_phoneNumberCannotBeConvertedToVpa() {
+        assertThrows(UnsupportedOperationException::class.java) {
+            UpiIntentBuilder.buildPhoneNumberVpa("9876543210", UpiIntentBuilder.PHONEPE_PACKAGE)
+        }
     }
 
-    // 5. BHIM VPA derivation
+    // 5. Phone-only payment URIs and intents are explicitly unsupported.
     @Test
-    fun test05_bhimVpaDerivation() {
-        val bhimVpa = UpiIntentBuilder.buildPhoneNumberVpa("9876543210", UpiIntentBuilder.BHIM_PACKAGE)
-        assertEquals("9876543210@upi", bhimVpa)
-
-        val defaultVpa = UpiIntentBuilder.buildPhoneNumberVpa("9876543210", null)
-        assertEquals("9876543210@upi", defaultVpa)
+    fun test05_phoneNumberCannotBuildPaymentUriOrIntent() {
+        assertThrows(UnsupportedOperationException::class.java) {
+            UpiIntentBuilder.buildPhoneNumberUpiUri("9876543210", "Rohan", 50_000L)
+        }
+        assertThrows(UnsupportedOperationException::class.java) {
+            UpiIntentBuilder.buildPhoneNumberUpiIntent("9876543210", "Rohan", 50_000L)
+        }
     }
 
-    // 6. Phone number payment URI building for PhonePe
+    // 6. A phone-only recipient cannot enter the interoperable UPI intent flow.
     @Test
-    fun test06_phonePeUriConstruction() {
-        val uri = UpiIntentBuilder.buildPhoneNumberUpiUri(
-            phoneNumber = "9876543210",
-            receiverName = "Rohan Sharma",
-            amountPaise = 50000L, // Rs. 500.00
-            targetPackage = UpiIntentBuilder.PHONEPE_PACKAGE
-        )
-
-        assertTrue(uri.startsWith("upi://pay?"))
-        assertTrue(uri.contains("pa=9876543210@ybl"))
-        assertTrue(uri.contains("pn=Rohan%20Sharma"))
-        assertTrue(uri.contains("am=500.00"))
-        assertTrue(uri.contains("cu=INR"))
-        // Strict P2P rule: 'tn' and 'tr' MUST be omitted
-        assertFalse(uri.contains("&tn="))
-        assertFalse(uri.contains("&tr="))
-    }
-
-    // 7. Phone number payment URI building for BHIM
-    @Test
-    fun test07_bhimUriConstruction() {
-        val uri = UpiIntentBuilder.buildPhoneNumberUpiUri(
-            phoneNumber = "9876543210",
-            receiverName = "Priya Patel",
-            amountPaise = 12550L, // Rs. 125.50
-            targetPackage = UpiIntentBuilder.BHIM_PACKAGE
-        )
-
-        assertTrue(uri.startsWith("upi://pay?"))
-        assertTrue(uri.contains("pa=9876543210@upi"))
-        assertTrue(uri.contains("pn=Priya%20Patel"))
-        assertTrue(uri.contains("am=125.50"))
-        assertTrue(uri.contains("cu=INR"))
-        assertFalse(uri.contains("&tn="))
-        assertFalse(uri.contains("&tr="))
-    }
-
-    // 8. Intent generation with PhonePe target package
-    @Test
-    fun test08_phonePeIntentGeneration() {
-        val intent = UpiIntentBuilder.buildPhoneNumberUpiIntent(
-            phoneNumber = "+91 98765 43210",
-            receiverName = "Rohan",
-            amountPaise = 25000L,
-            targetPackage = UpiIntentBuilder.PHONEPE_PACKAGE
-        )
-
-        assertEquals(Intent.ACTION_VIEW, intent.action)
-        assertEquals(UpiIntentBuilder.PHONEPE_PACKAGE, intent.`package`)
-        assertNotNull(intent.data)
-        assertTrue(intent.dataString?.contains("pa=9876543210@ybl") == true)
-        assertTrue(intent.dataString?.contains("am=250.00") == true)
-    }
-
-    // 9. Intent generation with BHIM target package
-    @Test
-    fun test09_bhimIntentGeneration() {
-        val intent = UpiIntentBuilder.buildPhoneNumberUpiIntent(
-            phoneNumber = "9876543210",
-            receiverName = "Priya",
-            amountPaise = 10000L,
-            targetPackage = UpiIntentBuilder.BHIM_PACKAGE
-        )
-
-        assertEquals(Intent.ACTION_VIEW, intent.action)
-        assertEquals(UpiIntentBuilder.BHIM_PACKAGE, intent.`package`)
-        assertNotNull(intent.data)
-        assertTrue(intent.dataString?.contains("pa=9876543210@upi") == true)
-        assertTrue(intent.dataString?.contains("am=100.00") == true)
-    }
-
-    // 10. Settlement initiation via Phone Number for PhonePe
-    @Test
-    fun test10_settlementInitiationViaPhonePe() = runBlocking {
+    fun test06_settlementIntentRejectsPhoneOnlyRecipient() = runBlocking {
         val fId = friendRepository.addFriend(Friend(name = "Aman Gupta", phoneNumber = "9876543210"))
         val friend = friendRepository.getFriendById(fId)!!
 
-        val (settlementId, intent) = upiSettlementManager.initiateSettlement(
-            friend = friend,
-            amountPaise = 75000L,
-            targetPackage = UpiIntentBuilder.PHONEPE_PACKAGE,
-            phoneNumber = "9876543210"
-        )
-
-        assertTrue(settlementId > 0L)
-        val recorded = settlementRepository.getSettlementById(settlementId)
-        assertNotNull(recorded)
-        assertEquals(75000L, recorded?.amountPaise)
-        assertEquals("9876543210@ybl", recorded?.upiReceiverVpa)
-        assertEquals(SettlementPaymentStatus.INITIATED, recorded?.upiPaymentStatus)
-        assertEquals(SettlementVerificationStatus.PENDING, recorded?.upiVerificationStatus)
-
-        // Verifies the generated intent contains the correct URI with amount
-        assertEquals(UpiIntentBuilder.PHONEPE_PACKAGE, intent.`package`)
-        assertTrue(intent.dataString?.contains("am=750.00") == true)
-    }
-
-    // 11. Settlement initiation via Phone Number for BHIM
-    @Test
-    fun test11_settlementInitiationViaBhim() = runBlocking {
-        val fId = friendRepository.addFriend(Friend(name = "Sneha Roy", phoneNumber = "9123456780"))
-        val friend = friendRepository.getFriendById(fId)!!
-
-        val (settlementId, intent) = upiSettlementManager.initiateSettlement(
-            friend = friend,
-            amountPaise = 30000L,
-            targetPackage = UpiIntentBuilder.BHIM_PACKAGE,
-            phoneNumber = "9123456780"
-        )
-
-        assertTrue(settlementId > 0L)
-        val recorded = settlementRepository.getSettlementById(settlementId)
-        assertNotNull(recorded)
-        assertEquals(30000L, recorded?.amountPaise)
-        assertEquals("9123456780@upi", recorded?.upiReceiverVpa)
-
-        assertEquals(UpiIntentBuilder.BHIM_PACKAGE, intent.`package`)
-        assertTrue(intent.dataString?.contains("am=300.00") == true)
+        assertThrows(IllegalArgumentException::class.java) {
+            runBlocking {
+                upiSettlementManager.initiateSettlement(friend, 75_000L, phoneNumber = "9876543210")
+            }
+        }
+        Unit
     }
 
     // 12. Direct App Settlement Initiation (when external intent is rejected)
@@ -243,6 +134,7 @@ class PhoneNumberPaymentTest {
         val recorded = settlementRepository.getSettlementById(settlementId)
         assertNotNull(recorded)
         assertEquals(SettlementPaymentStatus.INITIATED, recorded?.upiPaymentStatus)
+        assertNull(recorded?.upiReceiverVpa)
         assertFalse(recorded!!.affectsLedger)
 
         // User manually confirms settlement upon returning from PhonePe

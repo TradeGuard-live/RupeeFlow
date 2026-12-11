@@ -46,6 +46,16 @@ class AnalyticsDateCalculationAndNavigationTest {
     // Reference: Sunday 8 November 2026, 18:16 IST
     private val refZonedDateTime = ZonedDateTime.of(2026, 11, 8, 18, 16, 0, 0, testZoneId)
     private val refTimestamp = refZonedDateTime.toInstant().toEpochMilli()
+    private val novMonthEndTimestamp = ZonedDateTime.of(2026, 11, 30, 23, 59, 0, 0, testZoneId).toInstant().toEpochMilli()
+
+    private fun createAnalyticsViewModel(refMillis: Long = novMonthEndTimestamp) = AnalyticsViewModel(
+        transactionRepository = transactionRepository,
+        categoryRepository = categoryRepository,
+        friendRepository = friendRepository,
+        settlementRepository = settlementRepository,
+        referenceTimeProvider = { refMillis },
+        zoneIdProvider = { testZoneId }
+    )
 
     @OptIn(ExperimentalCoroutinesApi::class)
     @Before
@@ -390,7 +400,7 @@ class AnalyticsDateCalculationAndNavigationTest {
             )
         )
 
-        val vm = AnalyticsViewModel(transactionRepository, categoryRepository, friendRepository, settlementRepository)
+        val vm = createAnalyticsViewModel()
         val state = vm.uiState.first { !it.isLoading }
 
         // Monthly total should be 30000 paise (₹300.00)
@@ -434,7 +444,7 @@ class AnalyticsDateCalculationAndNavigationTest {
             Transaction(id = 3L, title = "Sun Movie", amountPaise = 30000L, categoryId = 1L, transactionDate = refTimestamp, paymentMethod = PaymentMethod.CASH, transactionType = TransactionType.EXPENSE)
         )
 
-        val vm = AnalyticsViewModel(transactionRepository, categoryRepository, friendRepository, settlementRepository)
+        val vm = createAnalyticsViewModel()
         val state = vm.uiState.first { !it.isLoading }
 
         assertEquals(70000L, state.analyticsData.totalSpentPaise)
@@ -455,7 +465,7 @@ class AnalyticsDateCalculationAndNavigationTest {
             Transaction(id = 2L, title = "Mon Expense", amountPaise = 40000L, categoryId = 1L, transactionDate = tMon9, paymentMethod = PaymentMethod.UPI, transactionType = TransactionType.EXPENSE)
         )
 
-        val vm = AnalyticsViewModel(transactionRepository, categoryRepository, friendRepository, settlementRepository)
+        val vm = createAnalyticsViewModel()
         val state = vm.uiState.first { !it.isLoading }
 
         val trend = state.analyticsData.dailySpendingTrend
@@ -477,7 +487,7 @@ class AnalyticsDateCalculationAndNavigationTest {
             Transaction(id = 2L, title = "Nov Breakfast", amountPaise = 10000L, categoryId = 1L, transactionDate = tNov1, paymentMethod = PaymentMethod.UPI, transactionType = TransactionType.EXPENSE)
         )
 
-        val vm = AnalyticsViewModel(transactionRepository, categoryRepository, friendRepository, settlementRepository)
+        val vm = createAnalyticsViewModel()
         val novState = vm.uiState.first { !it.isLoading }
 
         // In November: only Nov 1 (10000 paise) should be counted!
@@ -502,7 +512,7 @@ class AnalyticsDateCalculationAndNavigationTest {
             Transaction(id = 2L, title = "Movie", amountPaise = 30000L, categoryId = 1L, transactionDate = refTimestamp, paymentMethod = PaymentMethod.CASH, transactionType = TransactionType.EXPENSE)
         )
 
-        val vm = AnalyticsViewModel(transactionRepository, categoryRepository, friendRepository, settlementRepository)
+        val vm = createAnalyticsViewModel()
         val state = vm.uiState.first { !it.isLoading }
 
         assertEquals(10000000L, state.analyticsData.totalIncomePaise)
@@ -519,7 +529,7 @@ class AnalyticsDateCalculationAndNavigationTest {
             Transaction(id = 2L, title = "Return Refund", amountPaise = 20000L, categoryId = 1L, transactionDate = refTimestamp, paymentMethod = PaymentMethod.UPI, transactionType = TransactionType.REFUND)
         )
 
-        val vm = AnalyticsViewModel(transactionRepository, categoryRepository, friendRepository, settlementRepository)
+        val vm = createAnalyticsViewModel()
         val state = vm.uiState.first { !it.isLoading }
 
         assertEquals(100000L, state.analyticsData.totalSpentPaise)
@@ -533,7 +543,7 @@ class AnalyticsDateCalculationAndNavigationTest {
             Transaction(id = 1L, title = "Transfer to Savings", amountPaise = 500000L, categoryId = 1L, transactionDate = refTimestamp, paymentMethod = PaymentMethod.UPI, transactionType = TransactionType.TRANSFER)
         )
 
-        val vm = AnalyticsViewModel(transactionRepository, categoryRepository, friendRepository, settlementRepository)
+        val vm = createAnalyticsViewModel()
         val state = vm.uiState.first { !it.isLoading }
 
         assertEquals(0L, state.analyticsData.totalSpentPaise)
@@ -546,7 +556,7 @@ class AnalyticsDateCalculationAndNavigationTest {
             Transaction(id = 1L, title = "Ignored SMS", amountPaise = 50000L, categoryId = 1L, transactionDate = refTimestamp, paymentMethod = PaymentMethod.UPI, transactionType = TransactionType.EXPENSE, transactionStatus = TransactionStatus.IGNORED)
         )
 
-        val vm = AnalyticsViewModel(transactionRepository, categoryRepository, friendRepository, settlementRepository)
+        val vm = createAnalyticsViewModel()
         val state = vm.uiState.first { !it.isLoading }
 
         assertEquals(0L, state.analyticsData.totalSpentPaise)
@@ -560,7 +570,7 @@ class AnalyticsDateCalculationAndNavigationTest {
             Transaction(id = 1L, title = "Expense W2", amountPaise = 30000L, categoryId = 1L, transactionDate = refTimestamp, paymentMethod = PaymentMethod.CASH, transactionType = TransactionType.EXPENSE)
         )
 
-        val vm = AnalyticsViewModel(transactionRepository, categoryRepository, friendRepository, settlementRepository)
+        val vm = createAnalyticsViewModel()
         val state = vm.uiState.first { !it.isLoading }
 
         val week3 = state.analyticsData.dailySpendingTrend[2]
@@ -571,7 +581,7 @@ class AnalyticsDateCalculationAndNavigationTest {
 
     @Test
     fun test39_EmptyMonth() = runBlocking {
-        val vm = AnalyticsViewModel(transactionRepository, categoryRepository, friendRepository, settlementRepository)
+        val vm = createAnalyticsViewModel()
         val state = vm.uiState.first { !it.isLoading }
 
         assertEquals(0L, state.analyticsData.totalSpentPaise)
@@ -598,7 +608,7 @@ class AnalyticsDateCalculationAndNavigationTest {
             Transaction(id = 1L, title = "Swiggy ₹250.75", amountPaise = 25075L, categoryId = 1L, transactionDate = refTimestamp, paymentMethod = PaymentMethod.UPI, transactionType = TransactionType.EXPENSE)
         )
 
-        val vm = AnalyticsViewModel(transactionRepository, categoryRepository, friendRepository, settlementRepository)
+        val vm = createAnalyticsViewModel()
         val state = vm.uiState.first { !it.isLoading }
 
         assertEquals(25075L, state.analyticsData.totalSpentPaise)
@@ -615,7 +625,7 @@ class AnalyticsDateCalculationAndNavigationTest {
             Transaction(id = 2L, title = "Coffee 2", amountPaise = 15000L, categoryId = 1L, transactionDate = refTimestamp, paymentMethod = PaymentMethod.UPI, transactionType = TransactionType.EXPENSE)
         )
 
-        val vm = AnalyticsViewModel(transactionRepository, categoryRepository, friendRepository, settlementRepository)
+        val vm = createAnalyticsViewModel()
         val state = vm.uiState.first { !it.isLoading }
 
         assertEquals(30000L, state.analyticsData.totalSpentPaise)
@@ -643,7 +653,7 @@ class AnalyticsDateCalculationAndNavigationTest {
             Transaction(id = 4L, title = "T4", amountPaise = 25000L, categoryId = 1L, transactionDate = tNov30, paymentMethod = PaymentMethod.UPI, transactionType = TransactionType.EXPENSE)
         )
 
-        val vm = AnalyticsViewModel(transactionRepository, categoryRepository, friendRepository, settlementRepository)
+        val vm = createAnalyticsViewModel()
         val state = vm.uiState.first { !it.isLoading }
 
         val monthlyTotal = state.analyticsData.totalSpentPaise
@@ -659,7 +669,7 @@ class AnalyticsDateCalculationAndNavigationTest {
 
     @Test
     fun test44_PreviousMonth() = runBlocking {
-        val vm = AnalyticsViewModel(transactionRepository, categoryRepository, friendRepository, settlementRepository)
+        val vm = createAnalyticsViewModel()
         var state = vm.uiState.first { !it.isLoading }
         assertEquals(0, state.periodOffset)
 
@@ -671,7 +681,7 @@ class AnalyticsDateCalculationAndNavigationTest {
 
     @Test
     fun test45_NextMonth() = runBlocking {
-        val vm = AnalyticsViewModel(transactionRepository, categoryRepository, friendRepository, settlementRepository)
+        val vm = createAnalyticsViewModel()
         vm.previousPeriod()
         var state = vm.uiState.first { it.periodOffset == -1 }
 
@@ -683,7 +693,7 @@ class AnalyticsDateCalculationAndNavigationTest {
 
     @Test
     fun test46_CurrentMonthNextArrowDisabled() = runBlocking {
-        val vm = AnalyticsViewModel(transactionRepository, categoryRepository, friendRepository, settlementRepository)
+        val vm = createAnalyticsViewModel()
         val state = vm.uiState.first { !it.isLoading }
         assertFalse(state.canNavigateNext)
 
@@ -715,7 +725,7 @@ class AnalyticsDateCalculationAndNavigationTest {
 
     @Test
     fun test49_RepeatedPreviousMonthClicks() = runBlocking {
-        val vm = AnalyticsViewModel(transactionRepository, categoryRepository, friendRepository, settlementRepository)
+        val vm = createAnalyticsViewModel()
         repeat(12) {
             vm.previousPeriod()
         }
@@ -736,7 +746,7 @@ class AnalyticsDateCalculationAndNavigationTest {
             Transaction(id = 2L, title = "Oct UPI", amountPaise = 90000L, categoryId = 1L, transactionDate = tOct, paymentMethod = PaymentMethod.UPI, transactionType = TransactionType.EXPENSE)
         )
 
-        val vm = AnalyticsViewModel(transactionRepository, categoryRepository, friendRepository, settlementRepository)
+        val vm = createAnalyticsViewModel()
         val novState = vm.uiState.first { !it.isLoading }
         assertEquals(30000L, novState.analyticsData.totalSpentPaise)
         assertEquals(30000L, novState.analyticsData.cashSpendingPaise)
@@ -761,7 +771,7 @@ class AnalyticsDateCalculationAndNavigationTest {
 
     @Test
     fun test52_ScreenRecreationPreservesState() = runBlocking {
-        val vm = AnalyticsViewModel(transactionRepository, categoryRepository, friendRepository, settlementRepository)
+        val vm = createAnalyticsViewModel()
         vm.previousPeriod()
         vm.previousPeriod()
         val offset = vm.uiState.first { it.periodOffset == -2 }.periodOffset

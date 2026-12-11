@@ -35,6 +35,7 @@ import com.naman.rupeeflow.domain.model.*
 import com.naman.rupeeflow.domain.util.CurrencyUtils
 import com.naman.rupeeflow.ui.components.rupeeFlowTextFieldColors
 import com.naman.rupeeflow.ui.theme.*
+import kotlinx.coroutines.launch
 import com.naman.rupeeflow.upi.UpiQrCodeGenerator
 import com.naman.rupeeflow.upi.UpiSettlementManager
 import com.naman.rupeeflow.upi.UpiValidator
@@ -72,8 +73,13 @@ fun PersonalUpiQrDialog(
     }
 
     var currentRef by remember { mutableStateOf(UpiQrCodeGenerator.generateQrReference()) }
+    var linkTitleInput by remember { mutableStateOf("RupeeFlow settlement from ${friend.name}") }
+    var linkNoteInput by remember { mutableStateOf("") }
     var showConfirmReceiveDialog by remember { mutableStateOf(false) }
     var isProcessingMark by remember { mutableStateOf(false) }
+    var isGeneratingLink by remember { mutableStateOf(false) }
+    val appContainer = (context.applicationContext as? com.naman.rupeeflow.RupeeFlowApplication)?.appContainer
+    val linkScope = rememberCoroutineScope()
 
     // Real-time automatic reconciliation state (Bug 2 fix)
     var activePendingSettlementId by remember { mutableStateOf<Long?>(null) }
@@ -649,45 +655,135 @@ fun PersonalUpiQrDialog(
                         }
 
                         // Share & Save Actions
-                        Row(
+                        Column(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            OutlinedButton(
-                                onClick = {
-                                    qrBitmap?.let { bmp ->
-                                        val amtStr = CurrencyUtils.formatPaiseToRupees(currentAmountPaise)
-                                        val shareText = "RupeeFlow Settlement Request: Please pay $amtStr to $personalUpiId using any UPI app (Ref: $currentRef)."
-                                        UpiQrCodeGenerator.shareQrCode(context, bmp, shareText, currentRef)
-                                    }
-                                },
-                                enabled = qrBitmap != null && currentAmountPaise > 0L,
-                                modifier = Modifier.weight(1f),
-                                shape = RoundedCornerShape(12.dp)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("Share QR")
+                                OutlinedButton(
+                                    onClick = {
+                                        qrBitmap?.let { bmp ->
+                                            val amtStr = CurrencyUtils.formatPaiseToRupees(currentAmountPaise)
+                                            val shareText = "RupeeFlow Settlement Request: Please pay $amtStr to $personalUpiId using any UPI app (Ref: $currentRef)."
+                                            UpiQrCodeGenerator.shareQrCode(context, bmp, shareText, currentRef)
+                                        }
+                                    },
+                                    enabled = qrBitmap != null && currentAmountPaise > 0L,
+                                    modifier = Modifier.weight(1f),
+                                    shape = RoundedCornerShape(12.dp)
+                                ) {
+                                    Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Share QR")
+                                }
+
+                                OutlinedButton(
+                                    onClick = {
+                                        qrBitmap?.let { bmp ->
+                                            val uri = UpiQrCodeGenerator.saveQrBitmapToStorage(context, bmp, currentRef)
+                                            if (uri != null) {
+                                                Toast.makeText(context, "QR saved to Pictures/RupeeFlow", Toast.LENGTH_SHORT).show()
+                                            } else {
+                                                Toast.makeText(context, "Failed to save QR to storage", Toast.LENGTH_SHORT).show()
+                                            }
+                                        }
+                                    },
+                                    enabled = qrBitmap != null && currentAmountPaise > 0L,
+                                    modifier = Modifier.weight(1f),
+                                    shape = RoundedCornerShape(12.dp)
+                                ) {
+                                    Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Save QR")
+                                }
                             }
+
+                            // ✅ Shareable UPI Payment Link fields + action
+                            OutlinedTextField(
+                                value = linkTitleInput,
+                                onValueChange = { linkTitleInput = it },
+                                label = { Text("Payment Title (for Link)") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth(),
+                                colors = rupeeFlowTextFieldColors(),
+                                shape = RoundedCornerShape(12.dp)
+                            )
+                            OutlinedTextField(
+                                value = linkNoteInput,
+                                onValueChange = { linkNoteInput = it },
+                                label = { Text("Description / Note (Optional)") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth(),
+                                colors = rupeeFlowTextFieldColors(),
+                                shape = RoundedCornerShape(12.dp)
+                            )
 
                             OutlinedButton(
                                 onClick = {
-                                    qrBitmap?.let { bmp ->
-                                        val uri = UpiQrCodeGenerator.saveQrBitmapToStorage(context, bmp, currentRef)
-                                        if (uri != null) {
-                                            Toast.makeText(context, "QR saved to Pictures/RupeeFlow", Toast.LENGTH_SHORT).show()
-                                        } else {
-                                            Toast.makeText(context, "Failed to save QR to storage", Toast.LENGTH_SHORT).show()
+                                    val vpa = personalUpiId?.trim()
+                                    if (vpa.isNullOrBlank() || !UpiValidator.isValidUpiId(vpa) || currentAmountPaise <= 0L) {
+                                        Toast.makeText(context, "Enter valid UPI ID and positive amount", Toast.LENGTH_SHORT).show()
+                                        return@OutlinedButton
+                                    }
+                                    isGeneratingLink = true
+                                    kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Main).launch {
+                                        try {
+                                            val req = if (appContainer != null) {
+                                                com.naman.rupeeflow.upi.PaymentLinkManager.createAndSavePaymentRequest(
+                                                    repository = appContainer.paymentRequestRepository,
+                                                    receiverUpiId = vpa,
+                                                    receiverName = personalUpiName ?: "RupeeFlow User",
+                                                    amountPaise = currentAmountPaise,
+                                                    title = linkTitleInput.trim().ifBlank { "RupeeFlow Settlement" },
+                                                    description = linkNoteInput.trim(),
+                                                    friendId = friend.id,
+                                                    settlementId = activePendingSettlementId
+                                                )
+                                            } else {
+                                                val reqId = com.naman.rupeeflow.upi.PaymentLinkManager.generateRequestId()
+                                                val url = com.naman.rupeeflow.upi.PaymentLinkManager.buildPaymentLinkUrl(
+                                                    requestId = reqId,
+                                                    receiverUpiId = vpa,
+                                                    receiverName = personalUpiName ?: "RupeeFlow User",
+                                                    amountPaise = currentAmountPaise,
+                                                    title = linkTitleInput.trim().ifBlank { "RupeeFlow Settlement" },
+                                                    description = linkNoteInput.trim()
+                                                )
+                                                com.naman.rupeeflow.domain.model.PaymentRequest(
+                                                    requestId = reqId,
+                                                    friendId = friend.id,
+                                                    settlementId = activePendingSettlementId,
+                                                    receiverName = personalUpiName ?: "RupeeFlow User",
+                                                    receiverUpiId = vpa,
+                                                    amountPaise = currentAmountPaise,
+                                                    title = linkTitleInput.trim().ifBlank { "RupeeFlow Settlement" },
+                                                    description = linkNoteInput.trim(),
+                                                    paymentUrl = url
+                                                )
+                                            }
+                                            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                            clipboard?.setPrimaryClip(ClipData.newPlainText("RupeeFlow Payment Link", req.paymentUrl))
+                                            context.startActivity(
+                                                com.naman.rupeeflow.upi.PaymentLinkManager.buildSharePaymentLinkIntent(req)
+                                            )
+                                        } catch (e: Exception) {
+                                            Toast.makeText(context, e.message ?: "Unable to create payment link", Toast.LENGTH_SHORT).show()
+                                        } finally {
+                                            isGeneratingLink = false
                                         }
                                     }
                                 },
-                                enabled = qrBitmap != null && currentAmountPaise > 0L,
-                                modifier = Modifier.weight(1f),
-                                shape = RoundedCornerShape(12.dp)
+                                enabled = !isGeneratingLink && currentAmountPaise > 0L && !personalUpiId.isNullOrBlank(),
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, AppTheme.colors.primaryAccent)
                             ) {
-                                Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Icon(Icons.Default.Link, contentDescription = null, modifier = Modifier.size(18.dp), tint = AppTheme.colors.primaryAccent)
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text("Save QR")
+                                Text("Share Payment Link", fontWeight = FontWeight.SemiBold, color = AppTheme.colors.primaryAccent)
                             }
                         }
 

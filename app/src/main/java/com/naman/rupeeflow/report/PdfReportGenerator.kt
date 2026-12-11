@@ -38,6 +38,13 @@ data class ParticipantReportItem(
     val transactionCount: Int
 )
 
+data class TagReportItem(
+    val tagName: String,
+    val amountPaise: Long,
+    val percentage: Double,
+    val transactionCount: Int
+)
+
 data class ReportGenerationData(
     val title: String,
     val periodLabel: String,
@@ -52,7 +59,12 @@ data class ReportGenerationData(
     val grossBillsPaise: Long = 0L,
     val categoryBreakdown: List<CategoryReportItem>,
     val expenseGroupBreakdown: List<ExpenseGroupReportItem>,
-    val participantBreakdown: List<ParticipantReportItem> = emptyList()
+    val participantBreakdown: List<ParticipantReportItem> = emptyList(),
+    // ✅ Tag filter label, avg/highest summary, and tag breakdown
+    val selectedTagLabel: String = "All Tags",
+    val averageTransactionPaise: Long = 0L,
+    val highestTransactionPaise: Long = 0L,
+    val tagBreakdown: List<TagReportItem> = emptyList()
 )
 
 object PdfReportGenerator {
@@ -166,7 +178,7 @@ object PdfReportGenerator {
         boldPaint.textSize = 10f
 
         secondaryPaint.textAlign = Paint.Align.RIGHT
-        canvas.drawText(data.periodLabel.uppercase(), PAGE_WIDTH - MARGIN_X, y + 14f, boldPaint)
+        canvas.drawText("${data.periodLabel.uppercase()} • ${data.selectedTagLabel}", PAGE_WIDTH - MARGIN_X, y + 14f, boldPaint)
         canvas.drawText(data.dateRangeLabel, PAGE_WIDTH - MARGIN_X, y + 28f, secondaryPaint)
         secondaryPaint.textAlign = Paint.Align.LEFT
 
@@ -228,6 +240,16 @@ object PdfReportGenerator {
             y += 4f
         }
 
+        // ✅ Tag Filter & Avg / Highest summary line
+        secondaryPaint.textAlign = Paint.Align.LEFT
+        canvas.drawText(
+            "Tag Filter: ${data.selectedTagLabel} • Txns: ${data.transactions.size} • Avg: ${CurrencyUtils.formatPaiseToRupees(data.averageTransactionPaise)} • Highest: ${CurrencyUtils.formatPaiseToRupees(data.highestTransactionPaise)}",
+            MARGIN_X,
+            y + 2f,
+            secondaryPaint
+        )
+        y += 14f
+
         // --- CATEGORY BREAKDOWN TABLE ---
         if (data.categoryBreakdown.isNotEmpty()) {
             canvas.drawText("SPENDING BY CATEGORY", MARGIN_X, y + 10f, sectionHeaderPaint)
@@ -261,6 +283,46 @@ object PdfReportGenerator {
                 secondaryPaint.textAlign = Paint.Align.LEFT
                 y += 16f
                 canvas.drawLine(MARGIN_X, y, MARGIN_X + catTableWidth, y, dividerPaint)
+            }
+            textPaint.textSize = 10f
+            y += 14f
+        }
+
+        // --- ✅ TAG BREAKDOWN TABLE ---
+        if (data.tagBreakdown.isNotEmpty()) {
+            if (y + 40f > PAGE_HEIGHT - MARGIN_BOTTOM) {
+                startNewPage()
+            }
+            canvas.drawText("SPENDING BY TAG", MARGIN_X, y + 10f, sectionHeaderPaint)
+            y += 18f
+
+            val tagTableWidth = USABLE_WIDTH
+            val tagHeaderRect = RectF(MARGIN_X, y, MARGIN_X + tagTableWidth, y + 18f)
+            canvas.drawRect(tagHeaderRect, headerRowBgPaint)
+
+            boldPaint.textSize = 8.5f
+            canvas.drawText("Tag", MARGIN_X + 6f, y + 12f, boldPaint)
+            canvas.drawText("Txns", MARGIN_X + 220f, y + 12f, boldPaint)
+            secondaryPaint.textAlign = Paint.Align.RIGHT
+            canvas.drawText("Amount (₹)", MARGIN_X + 380f, y + 12f, boldPaint)
+            canvas.drawText("% Share", MARGIN_X + tagTableWidth - 6f, y + 12f, boldPaint)
+            secondaryPaint.textAlign = Paint.Align.LEFT
+            boldPaint.textSize = 10f
+
+            y += 18f
+            textPaint.textSize = 8.5f
+            data.tagBreakdown.forEach { tagItem ->
+                if (y + 16f > PAGE_HEIGHT - MARGIN_BOTTOM) {
+                    startNewPage()
+                }
+                canvas.drawText(tagItem.tagName, MARGIN_X + 6f, y + 11f, textPaint)
+                canvas.drawText("${tagItem.transactionCount}", MARGIN_X + 220f, y + 11f, secondaryPaint)
+                secondaryPaint.textAlign = Paint.Align.RIGHT
+                canvas.drawText(CurrencyUtils.formatPaiseToRupees(tagItem.amountPaise), MARGIN_X + 380f, y + 11f, textPaint)
+                canvas.drawText(String.format(Locale.ROOT, "%.1f%%", tagItem.percentage), MARGIN_X + tagTableWidth - 6f, y + 11f, textPaint)
+                secondaryPaint.textAlign = Paint.Align.LEFT
+                y += 16f
+                canvas.drawLine(MARGIN_X, y, MARGIN_X + tagTableWidth, y, dividerPaint)
             }
             textPaint.textSize = 10f
             y += 14f

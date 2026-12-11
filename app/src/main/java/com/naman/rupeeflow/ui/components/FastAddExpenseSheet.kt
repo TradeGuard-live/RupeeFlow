@@ -83,8 +83,17 @@ fun FastAddExpenseSheet(
     onSearchMerchantCategory: (suspend (String) -> Category?)? = null,
     initialDateMillis: Long? = null,
     initialExpenseGroupId: Long? = null,
-    lockToExpenseGroup: Boolean = false
+    lockToExpenseGroup: Boolean = false,
+    tags: List<com.naman.rupeeflow.domain.model.Tag> = emptyList(),
+    initialTagId: Long? = null
 ) {
+    val sheetTagContext = androidx.compose.ui.platform.LocalContext.current
+    val resolvedFlowTags by remember(sheetTagContext) {
+        val repo = (sheetTagContext.applicationContext as? com.naman.rupeeflow.RupeeFlowApplication)?.appContainer?.tagRepository
+        repo?.getAllTags() ?: kotlinx.coroutines.flow.flowOf(emptyList())
+    }.collectAsState(initial = emptyList())
+    val effectiveTags = if (tags.isNotEmpty()) tags else resolvedFlowTags
+    var selectedTagId by rememberSaveable { mutableStateOf(initialTagId) }
     // Mode: Expense, Income, or Settlement (rememberSaveable survives recreation)
     var selectedEntryType by rememberSaveable {
         mutableStateOf(
@@ -591,7 +600,8 @@ fun FastAddExpenseSheet(
                                 referenceNumber = settlementRefNumber.trim().ifBlank { null } ?: initialUpiReferenceNumber?.trim()?.ifBlank { null },
                                 upiTransactionRef = settlementRefNumber.trim().ifBlank { null } ?: initialUpiReferenceNumber?.trim()?.ifBlank { null },
                                 notes = description.trim().ifBlank { null },
-                                isReversed = false
+                                isReversed = false,
+                                tagId = selectedTagId
                             )
                             onSaveSettlement?.invoke(settlement)
                             if (initialPendingId != null) {
@@ -702,6 +712,15 @@ fun FastAddExpenseSheet(
                         userManuallySelectedCategory = true
                         isSuggestedActive = false
                     }
+                )
+
+                Spacer(modifier = Modifier.height(14.dp))
+
+                // ✅ Primary Spending Tag selector
+                TagSelectorSection(
+                    tags = effectiveTags,
+                    selectedTagId = selectedTagId,
+                    onTagSelected = { selectedTagId = it }
                 )
 
                 Spacer(modifier = Modifier.height(16.dp))
@@ -1764,6 +1783,8 @@ fun FastAddExpenseSheet(
                             amountPaise = effectiveAmountPaise,
                             categoryId = categoryId,
                             category = selectedCategory,
+                            tagId = selectedTagId,
+                            tag = effectiveTags.firstOrNull { it.id == selectedTagId },
                             transactionDate = selectedDateTimeMillis,
                             paymentMethod = effectivePaymentMethod,
                             paidByFriendId = selectedPayerId,

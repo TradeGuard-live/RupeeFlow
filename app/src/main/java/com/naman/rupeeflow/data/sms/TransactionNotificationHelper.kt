@@ -36,7 +36,8 @@ object TransactionNotificationHelper {
         amountPaise: Long,
         merchantOrBank: String?,
         phoneNumber: String? = null,
-        upiId: String? = null
+        upiId: String? = null,
+        source: com.naman.rupeeflow.domain.model.TransactionSource = com.naman.rupeeflow.domain.model.TransactionSource.SMS
     ) {
         createNotificationChannel(context)
 
@@ -116,9 +117,15 @@ object TransactionNotificationHelper {
         }
         val messageText = if (payeeText.isNotBlank()) "$amountStr detected $payeeText." else "$amountStr transaction detected."
 
+        val titleText = when (source) {
+            com.naman.rupeeflow.domain.model.TransactionSource.EMAIL -> "Bank Email Transaction Detected"
+            com.naman.rupeeflow.domain.model.TransactionSource.NOTIFICATION -> "App Transaction Detected"
+            else -> "New Transaction Detected"
+        }
+
         val notification = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.stat_notify_chat)
-            .setContentTitle("New Transaction Detected")
+            .setContentTitle(titleText)
             .setContentText(messageText)
             .setStyle(
                 NotificationCompat.BigTextStyle()

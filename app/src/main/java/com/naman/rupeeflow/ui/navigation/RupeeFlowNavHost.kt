@@ -96,6 +96,9 @@ fun RupeeFlowApp(
                     },
                     onNavigateToSavingsGoals = {
                         navController.navigate(Screen.SavingsGoals.route)
+                    },
+                    onNavigateToUpiPayment = {
+                        navController.navigate(Screen.UpiPayment.route)
                     }
                 )
             }
@@ -163,6 +166,9 @@ fun RupeeFlowApp(
                     },
                     onNavigateToExpenseGroups = {
                         navController.navigate(Screen.ExpenseGroups.route)
+                    },
+                    onNavigateToTagManagement = {
+                        navController.navigate(Screen.TagManagement.route)
                     }
                 )
             }
@@ -227,6 +233,15 @@ fun RupeeFlowApp(
                 val pendingViewModel: PendingTransactionsViewModel = viewModel(factory = AppViewModelProvider.Factory)
                 PendingTransactionsScreen(
                     viewModel = pendingViewModel,
+                    onNavigateBack = { navController.popBackStack() }
+                )
+            }
+
+            // Direct UPI Payment Initiation & Pending UPI Management
+            composable(Screen.UpiPayment.route) {
+                val upiPaymentViewModel: com.naman.rupeeflow.ui.screens.upi.UpiPaymentViewModel = viewModel(factory = AppViewModelProvider.Factory)
+                com.naman.rupeeflow.ui.screens.upi.UpiPaymentScreen(
+                    viewModel = upiPaymentViewModel,
                     onNavigateBack = { navController.popBackStack() }
                 )
             }
@@ -309,6 +324,27 @@ fun RupeeFlowApp(
                 com.naman.rupeeflow.ui.screens.savings.SavingsGoalDetailScreen(
                     goalId = goalId,
                     viewModel = detailViewModel,
+                    onNavigateBack = { navController.popBackStack() }
+                )
+            }
+
+            // ✅ Spending Tag Management Screen
+            composable(Screen.TagManagement.route) {
+                val tagViewModel: com.naman.rupeeflow.ui.screens.tags.TagManagementViewModel = viewModel(factory = AppViewModelProvider.Factory)
+                com.naman.rupeeflow.ui.screens.tags.TagManagementScreen(
+                    viewModel = tagViewModel,
+                    onNavigateBack = { navController.popBackStack() }
+                )
+            }
+
+            // ✅ Shareable UPI Payment Link Handler Screen (App Links + rupeeflow://pay)
+            composable(
+                route = Screen.PaymentLink.route,
+                arguments = listOf(navArgument("url") { type = NavType.StringType; defaultValue = "" })
+            ) { backStackEntry ->
+                val rawUrl = backStackEntry.arguments?.getString("url").orEmpty()
+                com.naman.rupeeflow.ui.screens.upi.PaymentLinkScreen(
+                    rawLinkUrl = rawUrl,
                     onNavigateBack = { navController.popBackStack() }
                 )
             }

@@ -151,12 +151,12 @@ object MonthlyCalendarEngine {
         val dayMap = mutableMapOf<Int, MutableList<Transaction>>()
 
         for (txn in transactions) {
-            // Respect ignored transactions rule:
-            // Only include ignored transactions if filter is specifically IGNORED
-            if (txn.isIgnored && selectedTypeFilter != "IGNORED") {
-                continue
-            }
-            if (!txn.isIgnored && selectedTypeFilter == "IGNORED") {
+            // Respect transaction status rules:
+            // Only include IGNORED transactions when IGNORED filter is selected;
+            // exclude PENDING, FAILED, CANCELLED from confirmed calendar totals.
+            if (selectedTypeFilter == "IGNORED") {
+                if (!txn.isIgnored) continue
+            } else if (txn.transactionStatus != TransactionStatus.ACTIVE) {
                 continue
             }
 

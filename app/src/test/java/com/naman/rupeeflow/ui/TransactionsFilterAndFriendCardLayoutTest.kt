@@ -140,7 +140,14 @@ class TransactionsFilterAndFriendCardLayoutTest {
             Transaction(id = 5L, title = "OTP Test", amountPaise = 100L, categoryId = 1L, transactionDate = novTime, paymentMethod = PaymentMethod.UPI, transactionType = TransactionType.EXPENSE, transactionStatus = TransactionStatus.IGNORED)
         )
 
-        val vm = TransactionsViewModel(transactionRepository, categoryRepository, friendRepository, settlementRepository)
+        val vm = TransactionsViewModel(
+            transactionRepository = transactionRepository,
+            categoryRepository = categoryRepository,
+            friendRepository = friendRepository,
+            settlementRepository = settlementRepository,
+            clock = { novTime },
+            timeZoneProvider = { java.util.TimeZone.getTimeZone(testZoneId) }
+        )
         val initial = vm.uiState.first { !it.isLoading }
 
         // Initial: All active transactions visible (excludes ignored by default)

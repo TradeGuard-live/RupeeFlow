@@ -17,6 +17,8 @@ data class ParsedSmsResult(
     val bankName: String? = null,
     val accountLast4: String? = null,
     val merchant: String? = null,
+    // ✅ Separate display title so merchant stays null when unknown without losing description-based titles
+    val suggestedTitle: String? = null,
     val referenceNumber: String? = null,
     val upiReferenceNumber: String? = null,
     val isOtp: Boolean = false,

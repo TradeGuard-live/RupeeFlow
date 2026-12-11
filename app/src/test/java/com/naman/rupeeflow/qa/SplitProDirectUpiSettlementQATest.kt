@@ -361,15 +361,30 @@ class SplitProDirectUpiSettlementQATest {
             putExtra("response", "txnId=UPI111&ApprovalRefNo=APR111&Status=SUCCESS&txnRef=RF111")
         }
 
-        // First callback
+        // First callback (external app reports SUCCESS, but bank confirmation hasn't arrived yet)
         val res1 = upiSettlementManager.handlePaymentResult(sId, Activity.RESULT_OK, intent)
-        assertEquals(SettlementPaymentStatus.SUCCESS, res1.upiPaymentStatus)
-        assertTrue(res1.affectsLedger)
+        assertEquals(SettlementPaymentStatus.PENDING_VERIFICATION, res1.upiPaymentStatus)
+        assertEquals(SettlementVerificationStatus.PENDING, res1.upiVerificationStatus)
+        assertFalse("External app callback alone must NOT affect financial ledger", res1.affectsLedger)
 
-        // Second duplicate callback
+        // Bank SMS arrives with matching UTR -> upgrades in-place to AUTOMATIC_VERIFIED
+        val reconciled = upiSettlementManager.reconcileIncomingTransaction(
+            amountPaise = 40000L,
+            type = TransactionType.EXPENSE,
+            referenceNumber = "APR111",
+            upiReferenceNumber = "APR111",
+            merchantOrPayee = "Divya",
+            rawContent = "Paid Rs 400 to Divya Ref APR111"
+        )
+        assertNotNull(reconciled)
+        assertEquals(SettlementPaymentStatus.SUCCESS, reconciled!!.upiPaymentStatus)
+        assertTrue(reconciled.affectsLedger)
+
+        // Second duplicate callback is idempotent and preserves bank-verified state
         val res2 = upiSettlementManager.handlePaymentResult(sId, Activity.RESULT_OK, intent)
         assertEquals(res1.id, res2.id)
         assertEquals(SettlementPaymentStatus.SUCCESS, res2.upiPaymentStatus)
+        assertTrue(res2.affectsLedger)
 
         // Total settlements in database remains exactly 1
         val all = settlementRepository.getAllSettlementsList()
@@ -421,14 +436,15 @@ class SplitProDirectUpiSettlementQATest {
         assertFalse(reloaded.affectsLedger)
     }
 
-    // 23. Return from UPI application
+    // 23. Return from UPI application must stay pending bank verification
     @Test
     fun test23_returnFromUpiApplication() {
         val parsed = UpiResponseParser.parseResponseString(
             "txnId=TXN987654&responseCode=00&ApprovalRefNo=APP888&Status=SUCCESS&txnRef=RF9876"
         )
-        assertEquals(SettlementPaymentStatus.SUCCESS, parsed.paymentStatus)
-        assertEquals(SettlementVerificationStatus.AUTOMATIC_VERIFIED, parsed.verificationStatus)
+        assertEquals(SettlementPaymentStatus.PENDING_VERIFICATION, parsed.paymentStatus)
+        assertEquals(SettlementVerificationStatus.PENDING, parsed.verificationStatus)
+        assertEquals("SUCCESS", parsed.appReportedStatus)
         assertEquals("TXN987654", parsed.txnId)
         assertEquals("APP888", parsed.approvalRefNo)
     }
@@ -451,7 +467,7 @@ class SplitProDirectUpiSettlementQATest {
         assertNotEquals(SettlementVerificationStatus.AUTOMATIC_VERIFIED, confirmed.upiVerificationStatus)
     }
 
-    // 25. Verified settlement
+    // 25. Bank-verified settlement (app callback stays pending until bank confirmation arrives)
     @Test
     fun test25_verifiedSettlement() = runBlocking {
         val friendId = friendRepository.addFriend(
@@ -463,14 +479,24 @@ class SplitProDirectUpiSettlementQATest {
         val intent = Intent().apply {
             putExtra("response", "txnId=UPI222&ApprovalRefNo=REF222&Status=SUCCESS&txnRef=RF222")
         }
-        val verified = upiSettlementManager.handlePaymentResult(sId, Activity.RESULT_OK, intent)
+        val afterApp = upiSettlementManager.handlePaymentResult(sId, Activity.RESULT_OK, intent)
+        assertEquals(SettlementPaymentStatus.PENDING_VERIFICATION, afterApp.upiPaymentStatus)
+        assertEquals(SettlementVerificationStatus.PENDING, afterApp.upiVerificationStatus)
+        assertFalse(afterApp.affectsLedger)
 
+        val verified = upiSettlementManager.reconcileIncomingTransaction(
+            amountPaise = 22000L,
+            type = TransactionType.EXPENSE,
+            upiReferenceNumber = "REF222",
+            merchantOrPayee = "Harsh",
+            rawContent = "Paid Rs 220.00 to Harsh Ref REF222"
+        )!!
         assertEquals(SettlementPaymentStatus.SUCCESS, verified.upiPaymentStatus)
         assertEquals(SettlementVerificationStatus.AUTOMATIC_VERIFIED, verified.upiVerificationStatus)
         assertTrue(verified.affectsLedger)
     }
 
-    // 26. Group balance update
+    // 26. Group balance update after bank verification
     @Test
     fun test26_groupBalanceUpdate() = runBlocking {
         val friendId = friendRepository.addFriend(Friend(name = "Isha", upiId = "isha@okaxis"))
@@ -491,12 +517,21 @@ class SplitProDirectUpiSettlementQATest {
         val ledgersBefore = LedgerCalculator.computeFriendLedgers(listOf(friend), listOf(expense), emptyList())
         assertEquals(-initialDebtPaise, ledgersBefore.first().netBalancePaise)
 
-        // 2. Perform verified UPI settlement
+        // 2. App callback alone must not settle group balance; bank confirmation verifies it
         val (sId, _) = upiSettlementManager.initiateSettlement(friend, initialDebtPaise)
         val intent = Intent().apply {
             putExtra("response", "txnId=UPI333&ApprovalRefNo=APP333&Status=SUCCESS&txnRef=RF333")
         }
-        val verifiedSettlement = upiSettlementManager.handlePaymentResult(sId, Activity.RESULT_OK, intent)
+        val unverifiedCallback = upiSettlementManager.handlePaymentResult(sId, Activity.RESULT_OK, intent)
+        assertFalse(unverifiedCallback.affectsLedger)
+
+        val verifiedSettlement = upiSettlementManager.reconcileIncomingTransaction(
+            amountPaise = initialDebtPaise,
+            type = TransactionType.EXPENSE,
+            upiReferenceNumber = "APP333",
+            merchantOrPayee = "Isha",
+            rawContent = "Paid Rs 500.00 to Isha Ref APP333"
+        )!!
 
         // 3. Balance after verified settlement
         val ledgersAfter = LedgerCalculator.computeFriendLedgers(
@@ -665,30 +700,29 @@ class SplitProDirectUpiSettlementQATest {
         assertFalse(uriStr.contains("pa=priya%40axisbank"))
     }
 
-    // 33. P2P URI omits 'tn' for all apps (BHIM-safe by default)
+    // 33. Standard P2P URI preserves encoded 'tn', while MINIMAL variant omits 'tn' and 'tr'
     @Test
     fun test33_p2pUriOmitsTnForAllApps() {
-        // Without targetPackage (generic/system chooser)
         val uriGeneric = UpiIntentBuilder.buildUpiUri(
             receiverUpiId = "user@upi",
             receiverName = "John Doe",
             amountPaise = 10000L,
             note = "Friday Dinner Settlement"
         )
-        assertFalse("P2P URI must NEVER contain tn to stay BHIM-safe", uriGeneric.contains("tn="))
+        assertTrue("Standard URI includes percent-encoded tn", uriGeneric.contains("tn=Friday%20Dinner%20Settlement"))
+        assertFalse("Standard P2P URI omits tr", uriGeneric.contains("tr="))
         assertTrue(uriGeneric.contains("pn=John%20Doe"))
 
-        // With explicit BHIM targetPackage
-        val uriBhim = UpiIntentBuilder.buildUpiUri(
+        // Minimal fallback variant strictly omits tn & tr
+        val uriMinimal = UpiIntentBuilder.buildMinimalPaymentUri(
             receiverUpiId = "user@upi",
             receiverName = "John Doe",
-            amountPaise = 10000L,
-            note = "Friday Dinner Settlement",
-            targetPackage = UpiIntentBuilder.BHIM_PACKAGE
+            amountPaise = 10000L
         )
-        assertFalse("BHIM URI must not contain tn", uriBhim.contains("tn="))
+        assertFalse("Minimal URI must omit tn", uriMinimal.contains("tn="))
+        assertFalse("Minimal URI must omit tr", uriMinimal.contains("tr="))
 
-        // With Google Pay targetPackage
+        // Google Pay standard P2P URI includes tn and omits tr
         val uriGpay = UpiIntentBuilder.buildUpiUri(
             receiverUpiId = "user@upi",
             receiverName = "John Doe",
@@ -696,10 +730,11 @@ class SplitProDirectUpiSettlementQATest {
             note = "Friday Dinner Settlement",
             targetPackage = UpiIntentBuilder.GOOGLE_PAY_PACKAGE
         )
-        assertFalse("GPay P2P URI must also omit tn for consistency", uriGpay.contains("tn="))
+        assertTrue("GPay P2P URI preserves tn cleanly", uriGpay.contains("tn=Friday%20Dinner%20Settlement"))
+        assertFalse("GPay P2P URI must omit tr", uriGpay.contains("tr="))
     }
 
-    // 34. Special characters sanitized from payee name
+    // 34. Special characters sanitized from payee name and safely encoded in tn
     @Test
     fun test34_specialCharsSanitizedFromPayeeName() {
         val uriStr = UpiIntentBuilder.buildUpiUri(
@@ -709,8 +744,8 @@ class SplitProDirectUpiSettlementQATest {
             note = "Split Pro: Goa Trip #1!"
         )
         val query = uriStr.substringAfter("?")
-        // No tn in P2P URI
-        assertFalse("P2P URI must not contain tn", query.contains("tn="))
+        assertTrue(query.contains("tn="))
+        assertFalse("Injection via raw '&' in note is impossible", query.contains("Trip #1!&"))
         assertTrue(query.contains("pn=John%20Jane%20Roommates") || query.contains("pn=John%20%20Jane%20%20Roommates"))
     }
 
@@ -734,7 +769,7 @@ class SplitProDirectUpiSettlementQATest {
         assertFalse("Intent URI data must not contain tr for personal settlements", dataUri.contains("tr="))
     }
 
-    // 36. BHIM target produces maximally-compatible URI (no tn, no tr, URI-encoded pn)
+    // 36. Minimal compatibility variant produces minimal URI (no tn, no tr, URI-encoded pn)
     @Test
     fun test36_bhimTargetProducesMaximallyCompatibleUri() {
         val uriStr = UpiIntentBuilder.buildUpiUri(
@@ -742,37 +777,34 @@ class SplitProDirectUpiSettlementQATest {
             receiverName = "Rahul Sharma",
             amountPaise = 25000L,
             note = "Dinner Share",
-            targetPackage = UpiIntentBuilder.BHIM_PACKAGE
+            targetPackage = UpiIntentBuilder.BHIM_PACKAGE,
+            variant = com.naman.rupeeflow.upi.UpiUriVariant.MINIMAL
         )
-        assertFalse("BHIM URI must omit tn to avoid 'This type of request is not supported' error", uriStr.contains("tn="))
-        assertFalse("BHIM URI must not contain tr", uriStr.contains("tr="))
+        assertFalse("Minimal compatibility variant omits tn", uriStr.contains("tn="))
+        assertFalse("Minimal compatibility variant omits tr", uriStr.contains("tr="))
         assertTrue("BHIM URI must contain pa with literal @", uriStr.contains("pa=friend@upi"))
         assertTrue("BHIM URI must contain am", uriStr.contains("am=250.00"))
         assertTrue("BHIM URI must contain cu=INR", uriStr.contains("cu=INR"))
-        // pn is now URI-encoded full name for all apps (unified approach)
         assertTrue("BHIM URI must contain URI-encoded pn", uriStr.contains("pn=Rahul%20Sharma"))
     }
 
-    // 37. BHIM Intent sets explicit package, no explicit categories (matches standard UPI library pattern)
+    // 37. BHIM Explicit Intent sets explicit package, no explicit categories, uses minimal variant
     @Test
     fun test37_bhimIntentExplicitPackageNoExplicitCategories() {
-        val intent = UpiIntentBuilder.buildUpiIntent(
+        val intent = UpiIntentBuilder.buildExplicitBhimIntent(
             receiverUpiId = "friend@upi",
             receiverName = "Rahul Sharma",
             amountPaise = 25000L,
-            note = "Dinner Share",
-            targetPackage = UpiIntentBuilder.BHIM_PACKAGE
+            note = "Dinner Share"
         )
         assertEquals(UpiIntentBuilder.BHIM_PACKAGE, intent.`package`)
-        // No explicit categories — Android adds CATEGORY_DEFAULT automatically during resolution.
-        // Explicitly adding CATEGORY_DEFAULT caused BHIM to reject intents on certain devices.
         assertTrue(intent.categories == null || intent.categories.isEmpty())
         val dataUri = intent.dataString ?: ""
         assertFalse(dataUri.contains("tn="))
         assertTrue(dataUri.contains("pn=Rahul%20Sharma"))
     }
 
-    // 38. initiateSettlement with BHIM target produces maximally-compatible BHIM intent
+    // 38. initiateSettlement with BHIM target produces standard intent (plus minimal in fallback ladder)
     @Test
     fun test38_initiateSettlementWithBhimTarget() = runBlocking {
         val friendId = friendRepository.addFriend(Friend(name = "Kunal Verma", upiId = "kunal@okhdfcbank"))
@@ -792,11 +824,11 @@ class SplitProDirectUpiSettlementQATest {
         assertTrue(dataUri.contains("pn=Kunal%20Verma"))
         assertTrue(dataUri.contains("am=750.00"))
         assertTrue(dataUri.contains("cu=INR"))
-        assertFalse("BHIM intent must not contain tn", dataUri.contains("tn="))
+        assertTrue("Standard intent includes encoded tn", dataUri.contains("tn=Trip%20expenses"))
         assertFalse("BHIM intent must not contain tr", dataUri.contains("tr="))
     }
 
-    // 39. Generic/null targetPackage URI is also BHIM-safe (no tn, no tr)
+    // 39. Generic/null targetPackage URI includes standard note and omits tr for P2P
     @Test
     fun test39_genericUriIsBhimSafe() {
         val uriStr = UpiIntentBuilder.buildUpiUri(
@@ -806,7 +838,7 @@ class SplitProDirectUpiSettlementQATest {
             note = "Settlement from RupeeFlow",
             targetPackage = null
         )
-        assertFalse("Generic URI must not contain tn (BHIM could open from system chooser)", uriStr.contains("tn="))
+        assertTrue("Standard generic URI includes encoded tn", uriStr.contains("tn=Settlement%20from%20RupeeFlow"))
         assertFalse("Generic URI must not contain tr for P2P", uriStr.contains("tr="))
         assertTrue(uriStr.contains("pa=friend@okhdfcbank"))
         assertTrue(uriStr.contains("am=500.00"))
@@ -890,11 +922,11 @@ class SplitProDirectUpiSettlementQATest {
         assertTrue(uri.contains("pa=friend@upi"))
         assertTrue(uri.contains("am=125.00"))
         assertTrue(uri.contains("cu=INR"))
-        assertFalse(uri.contains("tn="))
+        assertTrue(uri.contains("tn=Dinner"))
         assertFalse(uri.contains("tr="))
     }
 
-    // 44. Explicit BHIM intent construction
+    // 44. Explicit BHIM intent construction uses minimal compatibility variant
     @Test
     fun test44_explicitBhimIntentConstruction() {
         val intent = UpiIntentBuilder.buildExplicitBhimIntent(
@@ -914,7 +946,7 @@ class SplitProDirectUpiSettlementQATest {
         assertFalse(uri.contains("tr="))
     }
 
-    // 45. Other UPI apps supported explicit intent construction
+    // 45. Other UPI apps supported explicit intents preserve tn safely
     @Test
     fun test45_otherUpiAppsSupportedExplicitIntents() {
         val packages = listOf(
@@ -938,7 +970,7 @@ class SplitProDirectUpiSettlementQATest {
             assertTrue(uri.contains("pa=friend@upi"))
             assertTrue(uri.contains("am=200.00"))
             assertTrue(uri.contains("cu=INR"))
-            assertFalse(uri.contains("tn="))
+            assertTrue(uri.contains("tn=Test"))
             assertFalse(uri.contains("tr="))
         }
     }

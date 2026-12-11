@@ -4,6 +4,11 @@ import android.app.Notification
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import com.naman.rupeeflow.RupeeFlowApplication
+import com.naman.rupeeflow.data.email.EmailParserRegistry
+import com.naman.rupeeflow.data.email.GmailNotificationParseOutcome
+import com.naman.rupeeflow.data.email.GmailSyncScheduler
+import com.naman.rupeeflow.data.email.IngestionOutcome
+import com.naman.rupeeflow.data.email.TransactionIngestionCoordinator
 import com.naman.rupeeflow.data.local.entity.PendingTransactionEntity
 import com.naman.rupeeflow.domain.matching.MerchantNormalizer
 import com.naman.rupeeflow.domain.model.PendingStatus
@@ -15,6 +20,10 @@ import kotlinx.coroutines.sync.withLock
 import java.util.Collections
 
 class RupeeFlowNotificationListener : NotificationListenerService() {
+
+    companion object {
+        const val GMAIL_PACKAGE = "com.google.android.gm"
+    }
 
     // Managed coroutine lifecycle
     private val serviceJob = SupervisorJob()
@@ -61,19 +70,27 @@ class RupeeFlowNotificationListener : NotificationListenerService() {
         val extras = notification.extras ?: return
 
         val app = applicationContext as? RupeeFlowApplication ?: return
-        val pendingRepo = app.appContainer.pendingTransactionRepository
         val userPrefsRepo = app.appContainer.userPreferencesRepository
 
         val title = extras.getCharSequence("android.title")?.toString() ?: ""
         val text = extras.getCharSequence("android.text")?.toString() ?: ""
         val bigText = extras.getCharSequence("android.bigText")?.toString() ?: ""
+        val subText = extras.getCharSequence("android.subText")?.toString() ?: ""
+        val textLines = extras.getCharSequenceArray("android.textLines")
+            ?.joinToString("\n") { it.toString() }
+            ?: ""
 
         // Avoid repeating text when bigText contains text
-        val content = when {
+        val primaryContent = when {
             bigText.isNotBlank() && bigText.contains(text) -> bigText
             text.isNotBlank() && text.contains(bigText) -> text
             else -> "$text $bigText".trim()
         }
+        val content = listOf(primaryContent, subText, textLines)
+            .filter { it.isNotBlank() }
+            .distinct()
+            .joinToString("\n")
+            .trim()
         val combined = "$title $content".trim()
         if (combined.isBlank()) return
 
@@ -88,127 +105,174 @@ class RupeeFlowNotificationListener : NotificationListenerService() {
             }
         }
 
-        // Check if package is a financial app or contains banking terms
+        val isGmailPackage = pkg == GMAIL_PACKAGE
         val isFinancialApp = supportedPackages.contains(pkg) ||
-                pkg.contains("bank", ignoreCase = true) ||
-                pkg.contains("pay", ignoreCase = true) ||
-                pkg.contains("upi", ignoreCase = true)
+            pkg.contains("bank", ignoreCase = true) ||
+            pkg.contains("pay", ignoreCase = true) ||
+            pkg.contains("upi", ignoreCase = true)
 
-        if (!isFinancialApp) return
+        if (!isFinancialApp && !isGmailPackage) return
 
         serviceScope.launch {
             try {
                 val prefs = userPrefsRepo.userPreferencesFlow.first()
                 if (!prefs.notificationListenerEnabled) return@launch
 
+                if (isGmailPackage) {
+                    handleGmailNotification(
+                        app = app,
+                        prefs = prefs,
+                        title = title,
+                        body = content,
+                        postTime = sbn.postTime,
+                        pkg = pkg
+                    )
+                    return@launch
+                }
+
                 val parseResult = SmsParser.parseNotification(
                     title = title,
-                    body = content,
+                    body = primaryContent.ifBlank { content },
                     packageName = pkg,
                     timestamp = sbn.postTime
                 )
                 val isUnknownCandidate = parseResult.isUnknown &&
-                        !parseResult.isOtp &&
-                        !parseResult.isPromotional &&
-                        !parseResult.isBalanceInquiry &&
-                        !parseResult.isFailed
+                    !parseResult.isOtp &&
+                    !parseResult.isPromotional &&
+                    !parseResult.isBalanceInquiry &&
+                    !parseResult.isFailed
 
                 if (!parseResult.isValidTransaction && !isUnknownCandidate) return@launch
 
-                mutex.withLock {
-                    val isDup = pendingRepo.isDuplicate(
-                        amountPaise = parseResult.amountPaise,
-                        timestamp = parseResult.timestamp,
-                        refNumber = parseResult.referenceNumber,
-                        merchant = parseResult.merchant,
-                        bank = parseResult.bankName ?: pkg,
-                        accountLast4 = parseResult.accountLast4,
-                        rawContent = combined
-                    )
-                    if (isDup) return@withLock
-
-                    val capturedLocation = when {
-                        prefs.locationCaptureMode == com.naman.rupeeflow.domain.model.LocationCaptureMode.OFF -> {
-                            com.naman.rupeeflow.location.LocationDiagnostics.logCaptureSkippedOff()
-                            null
-                        }
-                        prefs.locationCaptureMode == com.naman.rupeeflow.domain.model.LocationCaptureMode.ON_DETECTION ||
-                        com.naman.rupeeflow.location.OfflineLocationManager.hasPermission(applicationContext) -> {
-                            com.naman.rupeeflow.location.LocationDiagnostics.logCaptureRequested("Notification received")
-                            com.naman.rupeeflow.location.OfflineLocationManager.captureDetectionLocation(applicationContext, timeoutMs = 2500L)
-                        }
-                        else -> null
-                    }
-
-                    // Reconcile against pending Split Pro QR/UPI settlement session if present
-                    val reconciledSettlement = if (parseResult.isValidTransaction) {
-                        try {
-                            app.appContainer.upiSettlementManager.reconcileIncomingTransaction(
-                                amountPaise = parseResult.amountPaise,
-                                type = parseResult.type,
-                                referenceNumber = parseResult.referenceNumber,
-                                upiReferenceNumber = parseResult.upiReferenceNumber,
-                                merchantOrPayee = parseResult.merchant,
-                                senderUpiId = parseResult.upiId,
-                                timestamp = parseResult.timestamp,
-                                rawContent = combined
-                            )
-                        } catch (_: Exception) {
-                            null
-                        }
-                    } else null
-
-                    val pendingStatus = when {
-                        reconciledSettlement != null -> PendingStatus.RESOLVED
-                        parseResult.isValidTransaction -> PendingStatus.PENDING
-                        else -> PendingStatus.UNKNOWN
-                    }
-
-                    val entity = PendingTransactionEntity(
-                        detectedAmountPaise = parseResult.amountPaise,
-                        detectedType = parseResult.type,
-                        detectedBank = parseResult.bankName ?: pkg,
-                        detectedAccount = parseResult.accountLast4,
-                        detectedMerchant = parseResult.merchant,
-                        rawMerchant = parseResult.merchant,
-                        merchantNormalized = MerchantNormalizer.normalize(parseResult.merchant).takeIf { it.isNotBlank() },
-                        sourcePackage = pkg,
-                        phoneNumber = parseResult.phoneNumber,
-                        upiId = parseResult.upiId,
-                        referenceNumber = parseResult.referenceNumber ?: parseResult.upiReferenceNumber,
-                        upiReferenceNumber = parseResult.upiReferenceNumber ?: parseResult.referenceNumber,
-                        rawContent = parseResult.rawBody,
-                        timestamp = parseResult.timestamp,
-                        status = pendingStatus,
-                        source = TransactionSource.NOTIFICATION,
-                        latitude = capturedLocation?.latitude,
-                        longitude = capturedLocation?.longitude,
-                        accuracyMeters = capturedLocation?.accuracyMeters,
-                        locationCapturedAt = capturedLocation?.locationCapturedAt,
-                        locationSource = if (capturedLocation != null) com.naman.rupeeflow.domain.model.LocationSource.DEVICE_AT_DETECTION else null,
-                        locationLabel = null,
-                        googleMapsUrl = capturedLocation?.googleMapsUrl
-                    )
-
-                    val pendingId = com.naman.rupeeflow.data.email.TransactionIngestionCoordinator(app.appContainer.database).insertIfNew(entity) ?: return@withLock
-                    com.naman.rupeeflow.location.LocationDiagnostics.logDatabaseSave(true, pendingId)
-                    if (capturedLocation != null) {
-                        com.naman.rupeeflow.location.LocationDiagnostics.logAssociationSucceeded(pendingId)
-                    }
-
-                    if (pendingStatus == PendingStatus.PENDING) {
-                        TransactionNotificationHelper.showPendingTransactionNotification(
-                            context = applicationContext,
-                            pendingId = pendingId,
-                            amountPaise = parseResult.amountPaise,
-                            merchantOrBank = parseResult.merchant ?: parseResult.bankName,
-                            phoneNumber = parseResult.phoneNumber,
-                            upiId = parseResult.upiId
-                        )
-                    }
-                }
+                ingestParsedResult(
+                    app = app,
+                    prefs = prefs,
+                    parseResult = parseResult,
+                    source = TransactionSource.NOTIFICATION,
+                    sourcePackage = pkg
+                )
             } catch (_: Exception) {
                 // Safeguard against unhandled exceptions during background processing
+            }
+        }
+    }
+
+    private suspend fun handleGmailNotification(
+        app: RupeeFlowApplication,
+        prefs: com.naman.rupeeflow.data.repository.UserPreferences,
+        title: String,
+        body: String,
+        postTime: Long,
+        pkg: String
+    ) {
+        when (val outcome = EmailParserRegistry.parseGmailNotification(title, body, postTime)) {
+            is GmailNotificationParseOutcome.NotBankEmail,
+            is GmailNotificationParseOutcome.NonTransaction -> return
+            is GmailNotificationParseOutcome.IncompleteNeedsSync -> {
+                // Preview does not contain the complete email body — rely on Gmail API sync
+                if (GmailSyncScheduler.isConnected(applicationContext)) {
+                    GmailSyncScheduler.triggerImmediateSync(applicationContext)
+                }
+            }
+            is GmailNotificationParseOutcome.ParsedComplete -> {
+                val parsed = outcome.result
+                ingestParsedResult(
+                    app = app,
+                    prefs = prefs,
+                    parseResult = parsed,
+                    source = TransactionSource.EMAIL,
+                    sourcePackage = pkg
+                )
+                // If notification preview omitted UTR and Gmail sync is connected,
+                // schedule immediate Gmail sync so full body UTR can enrich / reconcile cleanly.
+                if (parsed.upiReferenceNumber.isNullOrBlank() &&
+                    parsed.referenceNumber.isNullOrBlank() &&
+                    GmailSyncScheduler.isConnected(applicationContext)
+                ) {
+                    GmailSyncScheduler.triggerImmediateSync(applicationContext)
+                }
+            }
+        }
+    }
+
+    private suspend fun ingestParsedResult(
+        app: RupeeFlowApplication,
+        prefs: com.naman.rupeeflow.data.repository.UserPreferences,
+        parseResult: ParsedSmsResult,
+        source: TransactionSource,
+        sourcePackage: String
+    ) {
+        mutex.withLock {
+            val capturedLocation = when {
+                prefs.locationCaptureMode == com.naman.rupeeflow.domain.model.LocationCaptureMode.OFF -> {
+                    com.naman.rupeeflow.location.LocationDiagnostics.logCaptureSkippedOff()
+                    null
+                }
+                prefs.locationCaptureMode == com.naman.rupeeflow.domain.model.LocationCaptureMode.ON_DETECTION ||
+                    com.naman.rupeeflow.location.OfflineLocationManager.hasPermission(applicationContext) -> {
+                    com.naman.rupeeflow.location.LocationDiagnostics.logCaptureRequested("Notification received")
+                    com.naman.rupeeflow.location.OfflineLocationManager.captureDetectionLocation(applicationContext, timeoutMs = 2500L)
+                }
+                else -> null
+            }
+
+            val pendingStatus = if (parseResult.isValidTransaction) PendingStatus.PENDING else PendingStatus.UNKNOWN
+
+            val entity = PendingTransactionEntity(
+                detectedAmountPaise = parseResult.amountPaise,
+                detectedType = parseResult.type,
+                detectedBank = parseResult.bankName ?: sourcePackage,
+                detectedAccount = parseResult.accountLast4,
+                detectedMerchant = parseResult.merchant,
+                rawMerchant = parseResult.merchant,
+                merchantNormalized = MerchantNormalizer.normalize(parseResult.merchant).takeIf { it.isNotBlank() },
+                detectedTitle = parseResult.suggestedTitle ?: parseResult.merchant,
+                sourcePackage = sourcePackage,
+                phoneNumber = parseResult.phoneNumber,
+                upiId = parseResult.upiId,
+                referenceNumber = parseResult.referenceNumber ?: parseResult.upiReferenceNumber,
+                upiReferenceNumber = parseResult.upiReferenceNumber ?: parseResult.referenceNumber,
+                rawContent = parseResult.rawBody,
+                timestamp = parseResult.timestamp,
+                status = pendingStatus,
+                source = source,
+                latitude = capturedLocation?.latitude,
+                longitude = capturedLocation?.longitude,
+                accuracyMeters = capturedLocation?.accuracyMeters,
+                locationCapturedAt = capturedLocation?.locationCapturedAt,
+                locationSource = if (capturedLocation != null) com.naman.rupeeflow.domain.model.LocationSource.DEVICE_AT_DETECTION else null,
+                locationLabel = null,
+                googleMapsUrl = capturedLocation?.googleMapsUrl
+            )
+
+            val coordinator = TransactionIngestionCoordinator(app.appContainer.database)
+            val outcome = coordinator.ingestDetectedTransaction(
+                pending = entity,
+                upiSettlementManager = app.appContainer.upiSettlementManager,
+                upiPaymentReconciler = app.appContainer.upiPaymentReconciler
+            )
+            if (source == TransactionSource.EMAIL) {
+                GmailSyncScheduler.recordEmailTransactionDetected(applicationContext, parseResult.timestamp)
+            } else {
+                GmailSyncScheduler.recordSmsTransactionDetected(applicationContext, parseResult.timestamp)
+            }
+
+            if (outcome is IngestionOutcome.InsertedPending) {
+                com.naman.rupeeflow.location.LocationDiagnostics.logDatabaseSave(true, outcome.pendingId)
+                if (capturedLocation != null) {
+                    com.naman.rupeeflow.location.LocationDiagnostics.logAssociationSucceeded(outcome.pendingId)
+                }
+                if (outcome.status == PendingStatus.PENDING) {
+                    TransactionNotificationHelper.showPendingTransactionNotification(
+                        context = applicationContext,
+                        pendingId = outcome.pendingId,
+                        amountPaise = parseResult.amountPaise,
+                        merchantOrBank = parseResult.merchant ?: parseResult.suggestedTitle ?: parseResult.bankName,
+                        phoneNumber = parseResult.phoneNumber,
+                        upiId = parseResult.upiId,
+                        source = source
+                    )
+                }
             }
         }
     }

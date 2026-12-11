@@ -352,6 +352,8 @@ fun PendingTransactionsScreen(
 
                         val iconVector = when {
                             isUpiLiteTopup -> Icons.Default.AccountBalanceWallet
+                            isPending && item.source == TransactionSource.EMAIL -> Icons.Default.Email
+                            isPending && item.source == TransactionSource.NOTIFICATION -> Icons.Default.Notifications
                             isPending -> Icons.Default.Sms
                             isApproved -> Icons.Default.CheckCircle
                             isUnknown -> Icons.Default.HelpOutline
@@ -392,6 +394,7 @@ fun PendingTransactionsScreen(
                                     Column(modifier = Modifier.weight(1f)) {
                                         val payeeDisplay = when {
                                             !item.detectedMerchant.isNullOrBlank() -> item.detectedMerchant
+                                            !item.detectedTitle.isNullOrBlank() -> item.detectedTitle
                                             !item.phoneNumber.isNullOrBlank() -> "To ${item.phoneNumber}"
                                             !item.upiId.isNullOrBlank() -> "To ${item.upiId}"
                                             !item.detectedBank.isNullOrBlank() -> item.detectedBank
@@ -508,10 +511,13 @@ fun PendingTransactionsScreen(
                                             color = if (isApproved || isIgnored) AppTheme.colors.textSecondary else AppTheme.colors.textPrimary
                                         )
 
-                                        // ✅ Compact horizontal status badge with softWrap = false to prevent letter-by-letter wrapping
+                                        // ✅ Compact horizontal status badge with verification clarity
                                         val (badgeText, badgeBgColor, badgeTextColor) = when {
                                             isUpiLiteTopup -> Triple("UPI LITE TOP-UP", Color(0xFF8B5CF6).copy(alpha = 0.2f), Color(0xFF8B5CF6))
+                                            isPending && item.verificationStatus == SettlementVerificationStatus.NEEDS_REVIEW -> Triple("Needs Review", CoralRed.copy(alpha = 0.2f), CoralRed)
+                                            isPending && item.verificationStatus == SettlementVerificationStatus.PENDING -> Triple("Verification Pending", AmberGold.copy(alpha = 0.2f), AmberGold)
                                             isPending -> Triple("Pending", AmberGold.copy(alpha = 0.2f), AmberGold)
+                                            isApproved && item.verificationStatus == SettlementVerificationStatus.AUTOMATIC_VERIFIED -> Triple("Verified", AppTheme.colors.incomeGreen.copy(alpha = 0.2f), AppTheme.colors.incomeGreen)
                                             isApproved -> Triple("Added", AppTheme.colors.incomeGreen.copy(alpha = 0.2f), AppTheme.colors.incomeGreen)
                                             isUnknown -> Triple("Unknown", AmberGold.copy(alpha = 0.15f), AmberGold)
                                             else -> Triple("Ignored", AppTheme.colors.surfaceSecondary, AppTheme.colors.textSecondary)
@@ -535,7 +541,16 @@ fun PendingTransactionsScreen(
                                     }
                                 }
 
-                                // Raw SMS snippet
+                                // Raw SMS / Review reason snippet
+                                if (!item.reviewReason.isNullOrBlank()) {
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                    Text(
+                                        text = "Review needed: ${item.reviewReason}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = CoralRed,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                }
                                 Spacer(modifier = Modifier.height(8.dp))
                                 Text(
                                     text = item.rawContent,
@@ -1080,7 +1095,10 @@ fun PendingTransactionsScreen(
                 selectedMatchDraft = null
             },
             initialAmountPaise = item.detectedAmountPaise,
-            initialTitle = selectedMatchDraft?.suggestedTitle ?: (item.detectedMerchant ?: if (!item.phoneNumber.isNullOrBlank()) "Payment to ${item.phoneNumber}" else "Expense"),
+            initialTitle = selectedMatchDraft?.suggestedTitle
+                ?: item.detectedMerchant
+                ?: item.detectedTitle
+                ?: if (!item.phoneNumber.isNullOrBlank()) "Payment to ${item.phoneNumber}" else "Bank Transaction",
             initialMerchant = item.detectedMerchant,
             initialUpiReferenceNumber = item.upiReferenceNumber ?: item.referenceNumber,
             initialCategory = selectedMatchDraft?.suggestedCategory ?: learnedCategoryForSelected,
@@ -1094,6 +1112,7 @@ fun PendingTransactionsScreen(
             onSearchMerchantCategory = { merchant -> viewModel.getSuggestedCategoryForMerchant(merchant) },
             suggestedFromPrevious = selectedMatchDraft != null || learnedCategoryForSelected != null,
             originalDetectedMerchant = item.detectedMerchant,
+            initialTagId = item.tagId,
             onSave = { newTxn ->
                 viewModel.saveTransaction(newTxn, item.id)
                 selectedDetectedForAdd = null

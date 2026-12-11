@@ -134,6 +134,11 @@ fun TransactionItemCard(
                         color = AppTheme.colors.textSecondary
                     )
 
+                    if (transaction.tag != null) {
+                        Text("•", color = AppTheme.colors.textTertiary, fontSize = 10.sp)
+                        TagBadgePill(tag = transaction.tag)
+                    }
+
                     if (transaction.isSplit) {
                         Text("•", color = AppTheme.colors.textTertiary, fontSize = 10.sp)
                         Row(verticalAlignment = Alignment.CenterVertically) {
