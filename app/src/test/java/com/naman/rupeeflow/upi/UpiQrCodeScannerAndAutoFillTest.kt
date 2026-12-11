@@ -137,12 +137,12 @@ class UpiQrCodeScannerAndAutoFillTest {
         vm.onTitleChanged("Weekly veggies")
         vm.onDescriptionChanged("Tomatoes and onions")
 
-        var launchedResult: UpiInitiationResult? = null
-        vm.validateAndInitiatePayment { launchedResult = it }
+        val launchedDeferred = kotlinx.coroutines.CompletableDeferred<UpiInitiationResult>()
+        vm.validateAndInitiatePayment { launchedDeferred.complete(it) }
         vm.uiState.first { it.activeTransactionId != null }
+        val launchedResult = kotlinx.coroutines.withTimeout(5000L) { launchedDeferred.await() }
 
-        assertNotNull(launchedResult)
-        val uri = Uri.parse(launchedResult!!.paymentUri)
+        val uri = Uri.parse(launchedResult.paymentUri)
         assertEquals("freshmart@okaxis", uri.getQueryParameter("pa"))
         assertEquals("Fresh Mart", uri.getQueryParameter("pn"))
         assertEquals("325.00", uri.getQueryParameter("am"))
@@ -153,11 +153,11 @@ class UpiQrCodeScannerAndAutoFillTest {
         assertNull(uri.getQueryParameter("tr"))
 
         // Title, description, category, and internalTransactionId remain stored locally in RupeeFlow
-        val saved = transactionRepository.getTransactionById(launchedResult!!.transactionId)!!
+        val saved = transactionRepository.getTransactionById(launchedResult.transactionId)!!
         assertEquals("Weekly veggies", saved.title)
         assertEquals("Tomatoes and onions", saved.description)
         assertEquals(2L, saved.categoryId)
-        assertEquals(launchedResult!!.internalTransactionId, saved.internalTransactionId)
+        assertEquals(launchedResult.internalTransactionId, saved.internalTransactionId)
 
         // Invalid scan clears cleanly with error
         val bad = vm.applyScannedQrPayload("not-a-upi-qr")
