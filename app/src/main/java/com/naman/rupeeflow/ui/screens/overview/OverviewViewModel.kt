@@ -29,6 +29,7 @@ data class OverviewUiState(
     val recentTransactions: List<Transaction> = emptyList(),
     val friendsWithBalances: List<Friend> = emptyList(),
     val pendingTransactions: List<PendingTransaction> = emptyList(),
+    val pendingUpiPaymentsCount: Int = 0,
     val categories: List<Category> = emptyList(),
     val allFriends: List<Friend> = emptyList(),
     val friendGroups: List<FriendGroup> = emptyList(),
@@ -46,7 +47,9 @@ class OverviewViewModel(
     private val expenseGroupRepository: com.naman.rupeeflow.data.repository.ExpenseGroupRepository? = null,
     private val inputRankingRepository: InputRankingRepository? = null,
     private val savingsGoalRepository: com.naman.rupeeflow.data.repository.SavingsGoalRepository? = null,
-    private val merchantPreferenceRepository: com.naman.rupeeflow.data.repository.MerchantPreferenceRepository? = null
+    private val merchantPreferenceRepository: com.naman.rupeeflow.data.repository.MerchantPreferenceRepository? = null,
+    private val referenceTimeProvider: () -> Long = { System.currentTimeMillis() },
+    private val zoneIdProvider: () -> java.time.ZoneId = { java.time.ZoneId.systemDefault() }
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(OverviewUiState())
@@ -76,12 +79,21 @@ class OverviewViewModel(
             combine(baseFlow, groupsFlow, expenseGroupsFlow, savingsFlow, weekOffset) { bundle, groups, expGroups, savingsSummary, offset ->
                 val friendsWithLedger = LedgerCalculator.computeFriendLedgers(bundle.friends, bundle.transactions, bundle.settlements)
 
-                val startOfMonth = DateTimeUtils.getStartOfMonth()
+                val now = referenceTimeProvider()
+                val zoneId = zoneIdProvider()
+                val currentMonthRange = com.naman.rupeeflow.domain.util.DatePeriodHelper.getMonthRange(
+                    offset = 0,
+                    referenceTime = now,
+                    timeZone = java.util.TimeZone.getTimeZone(zoneId)
+                )
                 val summary = LedgerCalculator.computeFinancialSummary(
                     transactions = bundle.transactions,
                     friends = friendsWithLedger,
                     pendingCount = bundle.pendingList.size,
-                    startOfMonth = startOfMonth
+                    startOfMonth = currentMonthRange.startMillis,
+                    now = now,
+                    endOfMonthExclusive = currentMonthRange.endMillisExclusive,
+                    zoneId = zoneId
                 )
 
                 // Weekly spending calculation starting strictly from Monday
@@ -101,6 +113,11 @@ class OverviewViewModel(
                 val rankedGroups = inputRankingRepository?.rankOptions("GROUP", groups) { it.id.toString() } ?: groups
                 val rankedFriends = inputRankingRepository?.rankOptions("FRIEND", bundle.friends) { it.id.toString() } ?: bundle.friends
 
+                val pendingUpiCount = bundle.transactions.count {
+                    it.source == TransactionSource.UPI_INITIATED &&
+                        it.transactionStatus == TransactionStatus.PENDING
+                }
+
                 OverviewUiState(
                     isLoading = false,
                     summary = summary,
@@ -111,6 +128,7 @@ class OverviewViewModel(
                     recentTransactions = recent,
                     friendsWithBalances = outstandingFriends,
                     pendingTransactions = bundle.pendingList,
+                    pendingUpiPaymentsCount = pendingUpiCount,
                     categories = rankedCategories,
                     allFriends = rankedFriends,
                     friendGroups = rankedGroups,

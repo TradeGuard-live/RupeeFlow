@@ -10,6 +10,7 @@ import com.naman.rupeeflow.domain.model.LocationCaptureMode
 import com.naman.rupeeflow.domain.model.LocationSource
 import com.naman.rupeeflow.domain.model.PendingStatus
 import com.naman.rupeeflow.domain.model.PendingTransaction
+import com.naman.rupeeflow.domain.model.SettlementVerificationStatus
 import com.naman.rupeeflow.domain.model.TransactionSource
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
@@ -21,6 +22,10 @@ data class SettingsUiState(
     val notificationListenerEnabled: Boolean = false,
     val locationCaptureMode: LocationCaptureMode = LocationCaptureMode.OFF,
     val categories: List<Category> = emptyList(),
+    // ✅ Detection reliability counters & tag count
+    val tagsCount: Int = 0,
+    val pendingCount: Int = 0,
+    val needsReviewCount: Int = 0,
     val exportStatusMessage: String? = null,
     val testSmsResult: ParsedSmsResult? = null
 )
@@ -30,7 +35,8 @@ class SettingsViewModel(
     private val categoryRepository: CategoryRepository,
     private val backupRestoreRepository: BackupRestoreRepository,
     private val transactionRepository: TransactionRepository? = null,
-    private val pendingTransactionRepository: PendingTransactionRepository? = null
+    private val pendingTransactionRepository: PendingTransactionRepository? = null,
+    private val tagRepository: TagRepository? = null
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(SettingsUiState())
@@ -42,17 +48,28 @@ class SettingsViewModel(
 
     private fun loadSettings() {
         viewModelScope.launch {
+            val tagsFlow = tagRepository?.getAllTags() ?: flowOf(emptyList())
+            val pendingFlow = pendingTransactionRepository?.getPendingTransactions() ?: flowOf(emptyList())
             combine(
                 userPreferencesRepository.userPreferencesFlow,
-                categoryRepository.getAllCategories()
-            ) { prefs, categories ->
+                categoryRepository.getAllCategories(),
+                tagsFlow,
+                pendingFlow
+            ) { prefs, categories, tags, pending ->
+                val reviewCount = pending.count {
+                    it.verificationStatus == SettlementVerificationStatus.NEEDS_REVIEW ||
+                        !it.reviewReason.isNullOrBlank()
+                }
                 SettingsUiState(
                     themeMode = prefs.themeMode,
                     biometricLockEnabled = prefs.biometricLockEnabled,
                     smsDetectionEnabled = prefs.smsDetectionEnabled,
                     notificationListenerEnabled = prefs.notificationListenerEnabled,
                     locationCaptureMode = prefs.locationCaptureMode,
-                    categories = categories
+                    categories = categories,
+                    tagsCount = tags.size,
+                    pendingCount = pending.size,
+                    needsReviewCount = reviewCount
                 )
             }.collect { state ->
                 _uiState.update { current ->

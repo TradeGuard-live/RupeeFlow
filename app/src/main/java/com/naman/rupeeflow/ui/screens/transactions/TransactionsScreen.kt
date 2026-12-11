@@ -314,6 +314,69 @@ fun TransactionsScreen(
                     Spacer(modifier = Modifier.width(8.dp))
                 }
 
+                // ✅ Spending Tag filter strip
+                if (state.tags.isNotEmpty()) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Spacer(modifier = Modifier.width(8.dp))
+                        val allSelected = state.selectedTagFilterId == null
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = if (allSelected) AppTheme.colors.primaryAccentContainer else AppTheme.colors.surface,
+                            border = BorderStroke(1.dp, if (allSelected) AppTheme.colors.primaryAccent else (if (isDark) GlassBorder else AppTheme.colors.cardBorder)),
+                            modifier = Modifier.clickable { viewModel.onTagFilterSelected(null) }
+                        ) {
+                            Text(
+                                text = "All Tags",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (allSelected) AppTheme.colors.primaryAccent else AppTheme.colors.textSecondary,
+                                fontWeight = if (allSelected) FontWeight.Bold else FontWeight.Normal,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                            )
+                        }
+                        state.tags.forEach { tag ->
+                            val selected = state.selectedTagFilterId == tag.id
+                            val tagColor = parseTagColor(tag.colorHex)
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                color = if (selected) tagColor.copy(alpha = 0.16f) else AppTheme.colors.surface,
+                                border = BorderStroke(1.dp, if (selected) tagColor else (if (isDark) GlassBorder else AppTheme.colors.cardBorder)),
+                                modifier = Modifier.clickable { viewModel.onTagFilterSelected(tag.id) }
+                            ) {
+                                Text(
+                                    text = tag.name,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (selected) tagColor else AppTheme.colors.textSecondary,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                )
+                            }
+                        }
+                        val uncatSelected = state.selectedTagFilterId == -1L
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = if (uncatSelected) AppTheme.colors.primaryAccentContainer else AppTheme.colors.surface,
+                            border = BorderStroke(1.dp, if (uncatSelected) AppTheme.colors.primaryAccent else (if (isDark) GlassBorder else AppTheme.colors.cardBorder)),
+                            modifier = Modifier.clickable { viewModel.onTagFilterSelected(-1L) }
+                        ) {
+                            Text(
+                                text = "Uncategorized",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (uncatSelected) AppTheme.colors.primaryAccent else AppTheme.colors.textSecondary,
+                                fontWeight = if (uncatSelected) FontWeight.Bold else FontWeight.Normal,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                    }
+                }
+
                 // Date Period Navigator for Monthly / Weekly filter
                 if (state.selectedDateFilter == "MONTHLY" || state.selectedDateFilter == "WEEKLY") {
                     Spacer(modifier = Modifier.height(10.dp))

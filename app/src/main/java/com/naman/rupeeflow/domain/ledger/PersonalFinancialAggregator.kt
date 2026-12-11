@@ -15,9 +15,34 @@ import java.time.YearMonth
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.time.format.TextStyle
+import java.time.temporal.ChronoUnit
 import java.time.temporal.TemporalAdjusters
 import java.util.Locale
 import java.util.TimeZone
+
+/**
+ * Unified period metrics shared identically across Overview, Financial Analytics, and Widgets.
+ */
+data class PeriodFinancialMetrics(
+    val startMillis: Long,
+    val endMillisExclusive: Long,
+    val effectiveEndMillisExclusive: Long,
+    val totalExpensePaise: Long = 0L,
+    val totalIncomePaise: Long = 0L,
+    val totalRefundPaise: Long = 0L,
+    val netSpendingPaise: Long = 0L,
+    val totalSavingsPaise: Long = 0L,
+    val savingsRate: Float = 0f,
+    val cashSpendingPaise: Long = 0L,
+    val onlineSpendingPaise: Long = 0L,
+    val dailyAverageExpensePaise: Long = 0L,
+    val lastExpenseDate: LocalDate? = null,
+    val activeExpenseDaysDenominator: Int = 0,
+    val expenseTransactionCount: Int = 0,
+    val transactionCount: Int = 0,
+    val categoryTotals: Map<Long, Long> = emptyMap(),
+    val categoryTransactionCounts: Map<Long, Int> = emptyMap()
+)
 
 /**
  * Diagnostic record representing reconciliation analysis for a transaction.
@@ -63,7 +88,7 @@ object PersonalFinancialAggregator {
      * Calculates the user's personal expense share for a single transaction.
      */
     fun calculatePersonalExpense(transaction: Transaction): Long {
-        if (transaction.transactionStatus == TransactionStatus.IGNORED) return 0L
+        if (transaction.transactionStatus != TransactionStatus.ACTIVE) return 0L
         if (transaction.transactionType != TransactionType.EXPENSE &&
             transaction.transactionType != TransactionType.UPI_LITE_PAYMENT
         ) return 0L
@@ -81,7 +106,7 @@ object PersonalFinancialAggregator {
      * Excludes transfers and ignored transactions.
      */
     fun calculatePersonalIncome(transaction: Transaction): Long {
-        if (transaction.transactionStatus == TransactionStatus.IGNORED) return 0L
+        if (transaction.transactionStatus != TransactionStatus.ACTIVE) return 0L
         if (transaction.transactionType != TransactionType.INCOME) return 0L
 
         return if (transaction.participants.isNotEmpty()) {
@@ -97,7 +122,7 @@ object PersonalFinancialAggregator {
      * For shared refunds, only the user's participant share is counted as a personal refund.
      */
     fun calculatePersonalRefund(transaction: Transaction): Long {
-        if (transaction.transactionStatus == TransactionStatus.IGNORED) return 0L
+        if (transaction.transactionStatus != TransactionStatus.ACTIVE) return 0L
         if (transaction.transactionType != TransactionType.REFUND) return 0L
 
         return if (transaction.participants.isNotEmpty()) {
@@ -118,7 +143,7 @@ object PersonalFinancialAggregator {
         startMillis: Long,
         endMillisExclusive: Long
     ): Long {
-        if (transaction.transactionStatus == TransactionStatus.IGNORED) return 0L
+        if (transaction.transactionStatus != TransactionStatus.ACTIVE) return 0L
         if (transaction.transactionType != TransactionType.EXPENSE &&
             transaction.transactionType != TransactionType.UPI_LITE_PAYMENT
         ) return 0L
@@ -131,6 +156,163 @@ object PersonalFinancialAggregator {
         return if (transaction.transactionDate >= startMillis && transaction.transactionDate < endMillisExclusive) {
             totalPersonal
         } else 0L
+    }
+
+    /**
+     * Centralized analytics calculation layer used identically by Overview, Analytics, and Widgets.
+     *
+     * Daily average rule:
+     * - Calculates total confirmed personal expenses for [startMillis, endMillisExclusive)
+     *   (clamped at [referenceTimeMillis] so future dates are excluded).
+     * - Finds the last local calendar date in the selected range with a qualifying expense (> 0 paise).
+     * - Divides total expenses by the inclusive count of calendar days from period start date
+     *   through that last expense date.
+     * - Returns 0L cleanly when there are no expenses.
+     */
+    fun calculatePeriodFinancialMetrics(
+        transactions: List<Transaction>,
+        startMillis: Long,
+        endMillisExclusive: Long,
+        referenceTimeMillis: Long = System.currentTimeMillis(),
+        zoneId: ZoneId = ZoneId.systemDefault(),
+        excludeFutureTransactions: Boolean = true,
+        categoryIdFilter: Long? = null
+    ): PeriodFinancialMetrics {
+        val effectiveEndExclusive = if (excludeFutureTransactions) {
+            minOf(endMillisExclusive, SafeMath.safeAdd(referenceTimeMillis, 1L))
+        } else {
+            endMillisExclusive
+        }
+        if (effectiveEndExclusive <= startMillis) {
+            return PeriodFinancialMetrics(
+                startMillis = startMillis,
+                endMillisExclusive = endMillisExclusive,
+                effectiveEndMillisExclusive = effectiveEndExclusive
+            )
+        }
+
+        val periodStartDate = Instant.ofEpochMilli(startMillis).atZone(zoneId).toLocalDate()
+        val periodEndInclusiveDate = Instant.ofEpochMilli((effectiveEndExclusive - 1L).coerceAtLeast(startMillis))
+            .atZone(zoneId)
+            .toLocalDate()
+
+        var totalExpensePaise = 0L
+        var totalIncomePaise = 0L
+        var totalRefundPaise = 0L
+        var cashSpendingPaise = 0L
+        var onlineSpendingPaise = 0L
+        var expenseTxnCount = 0
+        var qualifyingTxnCount = 0
+        var lastExpenseDate: LocalDate? = null
+
+        val categoryTotals = mutableMapOf<Long, Long>()
+        val categoryCounts = mutableMapOf<Long, Int>()
+
+        for (txn in transactions) {
+            if (txn.transactionStatus != TransactionStatus.ACTIVE) continue
+            if (txn.transactionDate < startMillis || txn.transactionDate >= effectiveEndExclusive) continue
+            if (categoryIdFilter != null && txn.categoryId != categoryIdFilter) continue
+
+            val personalExpense = calculatePersonalExpense(txn)
+            val personalIncome = calculatePersonalIncome(txn)
+            val personalRefund = calculatePersonalRefund(txn)
+
+            if (personalExpense > 0L || personalIncome > 0L || personalRefund > 0L) {
+                qualifyingTxnCount++
+            }
+
+            if (personalExpense > 0L) {
+                expenseTxnCount++
+                totalExpensePaise = SafeMath.safeAdd(totalExpensePaise, personalExpense)
+                if (txn.paymentMethod == PaymentMethod.CASH) {
+                    cashSpendingPaise = SafeMath.safeAdd(cashSpendingPaise, personalExpense)
+                } else {
+                    onlineSpendingPaise = SafeMath.safeAdd(onlineSpendingPaise, personalExpense)
+                }
+                categoryTotals[txn.categoryId] = SafeMath.safeAdd(
+                    categoryTotals.getOrDefault(txn.categoryId, 0L),
+                    personalExpense
+                )
+                categoryCounts[txn.categoryId] = categoryCounts.getOrDefault(txn.categoryId, 0) + 1
+
+                val txnDate = Instant.ofEpochMilli(txn.transactionDate).atZone(zoneId).toLocalDate()
+                if (!txnDate.isBefore(periodStartDate) && !txnDate.isAfter(periodEndInclusiveDate)) {
+                    if (lastExpenseDate == null || txnDate.isAfter(lastExpenseDate)) {
+                        lastExpenseDate = txnDate
+                    }
+                }
+            }
+            if (personalIncome > 0L) {
+                totalIncomePaise = SafeMath.safeAdd(totalIncomePaise, personalIncome)
+            }
+            if (personalRefund > 0L) {
+                totalRefundPaise = SafeMath.safeAdd(totalRefundPaise, personalRefund)
+            }
+        }
+
+        val netSpending = SafeMath.safeSubtract(totalExpensePaise, totalRefundPaise).coerceAtLeast(0L)
+        val rawSavings = totalIncomePaise - netSpending
+        val totalSavings = rawSavings.coerceAtLeast(0L)
+        val savingsRate = if (totalIncomePaise > 0L) {
+            ((rawSavings.toFloat() / totalIncomePaise.toFloat()) * 100f).coerceIn(-100f, 100f)
+        } else {
+            0f
+        }
+
+        val activeDays = if (totalExpensePaise > 0L && lastExpenseDate != null) {
+            (ChronoUnit.DAYS.between(periodStartDate, lastExpenseDate).toInt() + 1).coerceAtLeast(1)
+        } else {
+            0
+        }
+        val dailyAverage = if (activeDays > 0 && totalExpensePaise > 0L) {
+            totalExpensePaise / activeDays
+        } else {
+            0L
+        }
+
+        return PeriodFinancialMetrics(
+            startMillis = startMillis,
+            endMillisExclusive = endMillisExclusive,
+            effectiveEndMillisExclusive = effectiveEndExclusive,
+            totalExpensePaise = totalExpensePaise,
+            totalIncomePaise = totalIncomePaise,
+            totalRefundPaise = totalRefundPaise,
+            netSpendingPaise = netSpending,
+            totalSavingsPaise = totalSavings,
+            savingsRate = savingsRate,
+            cashSpendingPaise = cashSpendingPaise,
+            onlineSpendingPaise = onlineSpendingPaise,
+            dailyAverageExpensePaise = dailyAverage,
+            lastExpenseDate = lastExpenseDate,
+            activeExpenseDaysDenominator = activeDays,
+            expenseTransactionCount = expenseTxnCount,
+            transactionCount = qualifyingTxnCount,
+            categoryTotals = categoryTotals,
+            categoryTransactionCounts = categoryCounts
+        )
+    }
+
+    /**
+     * Convenience wrapper to compute Daily Average Expense directly for a period.
+     */
+    fun calculateDailyAverageExpense(
+        transactions: List<Transaction>,
+        startMillis: Long,
+        endMillisExclusive: Long,
+        referenceTimeMillis: Long = System.currentTimeMillis(),
+        zoneId: ZoneId = ZoneId.systemDefault(),
+        excludeFutureTransactions: Boolean = true,
+        categoryIdFilter: Long? = null
+    ): Long {
+        return calculatePeriodFinancialMetrics(
+            transactions = transactions,
+            startMillis = startMillis,
+            endMillisExclusive = endMillisExclusive,
+            referenceTimeMillis = referenceTimeMillis,
+            zoneId = zoneId,
+            excludeFutureTransactions = excludeFutureTransactions,
+            categoryIdFilter = categoryIdFilter
+        ).dailyAverageExpensePaise
     }
 
     /**
@@ -370,7 +552,7 @@ object PersonalFinancialAggregator {
     ): List<TransactionReconciliationEntry> {
         return transactions.map { txn ->
             val isExcluded = excludedIds.contains(txn.id) ||
-                    txn.transactionStatus == TransactionStatus.IGNORED ||
+                    txn.transactionStatus != TransactionStatus.ACTIVE ||
                     txn.transactionType == TransactionType.TRANSFER ||
                     txn.transactionType == TransactionType.UPI_LITE_TOPUP
             val personalShare = calculatePersonalExpense(txn)
@@ -378,6 +560,9 @@ object PersonalFinancialAggregator {
             val reason = when {
                 excludedIds.contains(txn.id) -> "USER_REPORT_EXCLUSION"
                 txn.transactionStatus == TransactionStatus.IGNORED -> "IGNORED_STATUS"
+                txn.transactionStatus == TransactionStatus.PENDING -> "PENDING_PAYMENT"
+                txn.transactionStatus == TransactionStatus.FAILED -> "FAILED_PAYMENT"
+                txn.transactionStatus == TransactionStatus.CANCELLED -> "CANCELLED_PAYMENT"
                 txn.transactionType == TransactionType.TRANSFER -> "TRANSFER_EXCLUDED"
                 txn.transactionType == TransactionType.UPI_LITE_TOPUP -> "WALLET_TOPUP_EXCLUDED"
                 txn.transactionType == TransactionType.REFUND -> "REFUND_ENTRY"

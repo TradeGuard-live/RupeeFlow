@@ -50,9 +50,15 @@ fun EditTransactionDialog(
     onSave: (Transaction) -> Unit,
     onSearchMerchantLocation: (suspend (String) -> TransactionLocation?)? = null,
     onSearchMerchantCategory: (suspend (String) -> Category?)? = null,
-    lockToExpenseGroup: Boolean = false
+    lockToExpenseGroup: Boolean = false,
+    tags: List<com.naman.rupeeflow.domain.model.Tag> = emptyList()
 ) {
     val context = LocalContext.current
+    val resolvedFlowTags by remember(context) {
+        val repo = (context.applicationContext as? com.naman.rupeeflow.RupeeFlowApplication)?.appContainer?.tagRepository
+        repo?.getAllTags() ?: kotlinx.coroutines.flow.flowOf(emptyList())
+    }.collectAsState(initial = emptyList())
+    val effectiveTags = if (tags.isNotEmpty()) tags else resolvedFlowTags
 
     // 1. Transaction title
     var title by remember { mutableStateOf(transaction.title) }
@@ -75,6 +81,9 @@ fun EditTransactionDialog(
         mutableStateOf(categories.firstOrNull { it.id == transaction.categoryId } ?: transaction.category ?: categories.firstOrNull())
     }
     var userManuallySelectedCategory by remember { mutableStateOf(false) }
+    var selectedTagId by remember(transaction.id) {
+        mutableStateOf(transaction.tagId ?: transaction.tag?.id)
+    }
 
     var selectedExpenseGroupId by remember { mutableStateOf(transaction.expenseGroupId) }
     var selectedExpenseGroupName by remember { mutableStateOf(transaction.expenseGroupName) }
@@ -245,7 +254,7 @@ fun EditTransactionDialog(
 
     // Has user changed anything?
     val hasUnsavedChanges = remember(
-        title, description, amountText, selectedCategory, selectedType,
+        title, description, amountText, selectedCategory, selectedTagId, selectedType,
         selectedDateTimeMillis, selectedPaymentMethod, accountSource,
         selectedPayerId, isSplitEnabled, isMeIncluded, selectedFriendIds,
         splitMethod, merchantName, referenceNumber, upiReferenceNumber, attachedLocation,
@@ -255,6 +264,7 @@ fun EditTransactionDialog(
                 description != transaction.description ||
                 amountPaise != transaction.amountPaise ||
                 selectedCategory?.id != transaction.categoryId ||
+                selectedTagId != (transaction.tagId ?: transaction.tag?.id) ||
                 selectedType != transaction.transactionType ||
                 selectedDateTimeMillis != transaction.transactionDate ||
                 selectedPaymentMethod != transaction.paymentMethod ||
@@ -403,6 +413,15 @@ fun EditTransactionDialog(
                     selectedCategory = it
                     userManuallySelectedCategory = true
                 }
+            )
+
+            Spacer(modifier = Modifier.height(14.dp))
+
+            // ✅ Primary Spending Tag selector
+            TagSelectorSection(
+                tags = effectiveTags,
+                selectedTagId = selectedTagId,
+                onTagSelected = { selectedTagId = it }
             )
 
             Spacer(modifier = Modifier.height(16.dp))
@@ -1554,6 +1573,8 @@ fun EditTransactionDialog(
                     amountPaise = effectiveAmountPaise,
                     categoryId = categoryId,
                     category = selectedCategory,
+                    tagId = selectedTagId,
+                    tag = effectiveTags.firstOrNull { it.id == selectedTagId },
                     transactionDate = selectedDateTimeMillis,
                     paymentMethod = selectedPaymentMethod,
                     accountSource = accountSource.trim().takeIf { it.isNotBlank() },

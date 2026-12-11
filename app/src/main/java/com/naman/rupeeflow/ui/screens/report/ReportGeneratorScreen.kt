@@ -4,9 +4,11 @@ import android.content.Context
 import android.content.Intent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -458,6 +460,52 @@ fun ReportGeneratorScreen(
                 }
             }
 
+            // ✅ Spending Tag Filter Card
+            item {
+                RupeeFlowCard(modifier = Modifier.fillMaxWidth()) {
+                    Text(
+                        text = "Filter by Spending Tag",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = AppTheme.colors.textSecondary
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        FilterChip(
+                            selected = state.selectedTagFilterId == null,
+                            onClick = { viewModel.selectTagFilter(null) },
+                            label = { Text("All Tags") }
+                        )
+                        state.availableTags.forEach { tag ->
+                            FilterChip(
+                                selected = state.selectedTagFilterId == tag.id,
+                                onClick = { viewModel.selectTagFilter(tag.id) },
+                                label = { Text(tag.name) },
+                                leadingIcon = {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(10.dp)
+                                            .clip(CircleShape)
+                                            .background(parseTagColor(tag.colorHex))
+                                    )
+                                }
+                            )
+                        }
+                        FilterChip(
+                            selected = state.selectedTagFilterId == ReportGeneratorViewModel.UNCATEGORIZED_TAG_FILTER_ID,
+                            onClick = { viewModel.selectTagFilter(ReportGeneratorViewModel.UNCATEGORIZED_TAG_FILTER_ID) },
+                            label = { Text("Uncategorized") }
+                        )
+                    }
+                }
+            }
+
             // Summary Financial Preview
             item {
                 RupeeFlowCard(modifier = Modifier.fillMaxWidth()) {
@@ -568,6 +616,66 @@ fun ReportGeneratorScreen(
                             fontWeight = FontWeight.SemiBold,
                             color = AppTheme.colors.primaryAccent
                         )
+                    }
+
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text("Selected Tag Filter", style = MaterialTheme.typography.bodyMedium, color = AppTheme.colors.textSecondary)
+                        Text(
+                            state.selectedTagLabel,
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = AppTheme.colors.textPrimary
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text("Average / Highest", style = MaterialTheme.typography.bodyMedium, color = AppTheme.colors.textSecondary)
+                        Text(
+                            "${CurrencyUtils.formatPaiseToRupees(state.averageTransactionPaise)} / ${CurrencyUtils.formatPaiseToRupees(state.highestTransactionPaise)}",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = AppTheme.colors.textPrimary
+                        )
+                    }
+
+                    if (state.tagBreakdown.isNotEmpty()) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        HorizontalDivider(color = AppTheme.colors.divider)
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text(
+                            "Spending by Tag",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = AppTheme.colors.textSecondary
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        state.tagBreakdown.forEach { tagItem ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 2.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    "${tagItem.tagName} (${tagItem.transactionCount})",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = AppTheme.colors.textSecondary
+                                )
+                                Text(
+                                    CurrencyUtils.formatPaiseToRupees(tagItem.amountPaise),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = AppTheme.colors.textPrimary
+                                )
+                            }
+                        }
                     }
                 }
             }

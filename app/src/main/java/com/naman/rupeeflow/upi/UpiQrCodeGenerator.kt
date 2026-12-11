@@ -49,13 +49,13 @@ object UpiQrCodeGenerator {
         note: String = "RupeeFlow Settlement",
         transactionRef: String = generateQrReference()
     ): String {
-        require(UpiValidator.isValidUpiId(receiverUpiId)) { "Invalid receiver UPI ID: $receiverUpiId" }
+        val cleanUpi = receiverUpiId.trim().lowercase()
+        require(UpiValidator.isValidUpiId(cleanUpi)) { "Invalid receiver UPI ID: $receiverUpiId" }
         require(amountPaise > 0L) { "Amount must be greater than zero" }
 
-        val amountRupees = amountPaise.toDouble() / 100.0
-        val formattedAmount = String.format(Locale.US, "%.2f", amountRupees)
+        // ✅ Format paise via exact integer division to avoid binary floating-point rounding drift.
+        val formattedAmount = "%d.%02d".format(Locale.US, amountPaise / 100L, amountPaise % 100L)
 
-        val cleanUpi = receiverUpiId.trim().lowercase()
         val cleanPn = receiverName.trim()
             .replace(Regex("""[^a-zA-Z0-9 ]"""), " ")
             .replace(Regex("""\s+"""), " ")
@@ -74,21 +74,24 @@ object UpiQrCodeGenerator {
             .replace(Regex("""[^a-zA-Z0-9]"""), "")
             .take(35)
 
-        val sb = StringBuilder("upi://pay?")
-            .append("pa=").append(cleanUpi)
-            .append("&pn=").append(Uri.encode(cleanPn))
-            .append("&am=").append(formattedAmount)
-            .append("&cu=INR")
+        val params = LinkedHashMap<String, String>()
+        params["pa"] = cleanUpi
+        params["pn"] = Uri.encode(cleanPn)
+        params["am"] = formattedAmount
+        params["cu"] = "INR"
 
         if (cleanTn.isNotBlank()) {
-            sb.append("&tn=").append(Uri.encode(cleanTn))
+            params["tn"] = Uri.encode(cleanTn)
         }
 
         if (cleanTr.isNotBlank()) {
-            sb.append("&tr=").append(Uri.encode(cleanTr))
+            params["tr"] = Uri.encode(cleanTr)
         }
 
-        return sb.toString()
+        return params.entries.joinToString(
+            prefix = "upi://pay?",
+            separator = "&"
+        ) { (k, v) -> "$k=$v" }
     }
 
     /**

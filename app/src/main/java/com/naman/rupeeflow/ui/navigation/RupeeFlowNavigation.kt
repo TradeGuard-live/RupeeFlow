@@ -45,6 +45,8 @@ sealed class Screen(val route: String, val title: String, val icon: ImageVector?
 
     object PendingTransactions : Screen("pending_transactions", "Pending Review")
 
+    object UpiPayment : Screen("upi_payment", "Pay with UPI")
+
     object SplitPro : Screen("split_pro", "Split Pro", Icons.Default.Groups)
 
     object SplitProGroupDetail : Screen("split_pro_group_detail/{groupId}", "Group Detail") {
@@ -59,6 +61,14 @@ sealed class Screen(val route: String, val title: String, val icon: ImageVector?
 
     object SavingsGoalDetail : Screen("savings_goals/{goalId}", "Goal Detail") {
         fun createRoute(goalId: Long) = "savings_goals/$goalId"
+    }
+
+    object TagManagement : Screen("tag_management", "Spending Tags")
+
+    object PaymentLink : Screen("payment_link?url={url}", "UPI Payment Link") {
+        fun createRoute(url: String): String {
+            return "payment_link?url=${android.net.Uri.encode(url)}"
+        }
     }
 
     object AddEditTransaction : Screen(

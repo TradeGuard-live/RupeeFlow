@@ -6,6 +6,82 @@ import androidx.room.Index
 import androidx.room.PrimaryKey
 import com.naman.rupeeflow.domain.model.*
 
+@Entity(
+    tableName = "tags",
+    indices = [Index(value = ["normalizedName"], unique = true)]
+)
+data class TagEntity(
+    @PrimaryKey(autoGenerate = true)
+    val id: Long = 0,
+    val name: String,
+    val normalizedName: String,
+    val colorHex: String = "#6366F1",
+    val isDefault: Boolean = false,
+    val createdAt: Long = System.currentTimeMillis(),
+    val updatedAt: Long = System.currentTimeMillis()
+)
+
+@Entity(
+    tableName = "transaction_tags",
+    primaryKeys = ["transactionId", "tagId"],
+    foreignKeys = [
+        ForeignKey(
+            entity = TransactionEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["transactionId"],
+            onDelete = ForeignKey.CASCADE
+        ),
+        ForeignKey(
+            entity = TagEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["tagId"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ],
+    indices = [
+        Index(value = ["transactionId"]),
+        Index(value = ["tagId"])
+    ]
+)
+data class TransactionTagEntity(
+    val transactionId: Long,
+    val tagId: Long,
+    val isPrimary: Boolean = true,
+    val assignedAt: Long = System.currentTimeMillis()
+)
+
+@Entity(
+    tableName = "payment_requests",
+    indices = [
+        Index(value = ["status"]),
+        Index(value = ["createdAt"]),
+        Index(value = ["expiresAt"]),
+        Index(value = ["matchedUtr"]),
+        Index(value = ["friendId"]),
+        Index(value = ["settlementId"])
+    ]
+)
+data class PaymentRequestEntity(
+    @PrimaryKey
+    val requestId: String,
+    val friendId: Long? = null,
+    val settlementId: Long? = null,
+    val transactionId: Long? = null,
+    val receiverName: String,
+    val receiverUpiId: String,
+    val amountPaise: Long,
+    val title: String,
+    val description: String = "",
+    val paymentUrl: String,
+    val status: SettlementPaymentStatus = SettlementPaymentStatus.CREATED,
+    val verificationStatus: SettlementVerificationStatus = SettlementVerificationStatus.PENDING,
+    val matchedUtr: String? = null,
+    val createdAt: Long = System.currentTimeMillis(),
+    val expiresAt: Long = System.currentTimeMillis() + 24L * 60L * 60L * 1000L,
+    val updatedAt: Long = System.currentTimeMillis(),
+    val openedAt: Long? = null
+)
+
 @Entity(tableName = "categories")
 data class CategoryEntity(
     @PrimaryKey(autoGenerate = true)
@@ -70,8 +146,13 @@ data class FriendEntity(
         Index(value = ["groupId"]),
         Index(value = ["expenseGroupId"]),
         Index(value = ["transactionDate"]),
+        Index(value = ["transactionType"]),
         Index(value = ["transactionStatus"]),
+        Index(value = ["source"]),
+        Index(value = ["tagId"]),
+        Index(value = ["referenceNumber"]),
         Index(value = ["upiReferenceNumber"]),
+        Index(value = ["internalTransactionId"]),
         Index(value = ["isSpread"])
     ]
 )
@@ -113,6 +194,12 @@ data class TransactionEntity(
     val spreadDurationDays: Int = 1,
     val spreadStartDate: Long? = null,
     val spreadEndDate: Long? = null,
+    val internalTransactionId: String? = null,
+    val reconciliationSource: String? = null,
+    val reconciledAt: Long? = null,
+    val bankConfirmationArrived: Boolean = false,
+    val upiFailureReason: String? = null,
+    val tagId: Long? = null,
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis()
 )
@@ -277,7 +364,8 @@ data class SettlementEntity(
     val upiTransactionRef: String? = null,
     val upiResponseRaw: String? = null,
     val upiPayerVpa: String? = null,
-    val upiReceiverVpa: String? = null
+    val upiReceiverVpa: String? = null,
+    val tagId: Long? = null
 )
 
 // Group Activity entity for tracking timeline events inside Split Pro groups
@@ -327,6 +415,8 @@ data class PendingTransactionEntity(
     val detectedMerchant: String? = null,
     val rawMerchant: String? = null,
     val merchantNormalized: String? = null,
+    // ✅ Preserves extracted transaction title independently of nullable merchant
+    val detectedTitle: String? = null,
     val sourcePackage: String? = null,
     val phoneNumber: String? = null,
     val upiId: String? = null,
@@ -342,7 +432,10 @@ data class PendingTransactionEntity(
     val locationCapturedAt: Long? = null,
     val locationSource: LocationSource? = null,
     val locationLabel: String? = null,
-    val googleMapsUrl: String? = null
+    val googleMapsUrl: String? = null,
+    val tagId: Long? = null,
+    val verificationStatus: SettlementVerificationStatus? = null,
+    val reviewReason: String? = null
 )
 
 // Friend Group entities for organizing friends into custom groups

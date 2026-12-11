@@ -25,25 +25,28 @@ object PaymentRecipientExtractor {
     )
 
     private val RECIPIENT_PATTERNS = listOf(
-        // e.g. "Paid ₹250 to Swiggy", "Payment of ₹85.00 successful to Chai Point", "Paid to 7308080808"
-        Pattern.compile("(?i)(?:paid|sent|transferred|payment)\\s*(?:of)?\\s*(?:rs\\.?|inr|₹)?[\\d,.]*\\s*(?:successful)?\\s*(?:to)\\s+([a-zA-Z0-9@._'\\-\\s]{2,40})"),
+        // HDFC UPI email / SMS phrasing with explicit VPA + trailing payee/payer name
+        Pattern.compile("(?i)(?:to|towards|by|from)\\s+vpa\\s+([a-zA-Z0-9._\\-]+@[a-zA-Z0-9._\\-]+(?:\\s+[a-zA-Z0-9&._'\\-\\s]{2,40})?)"),
+        // e.g. "Paid ₹250 to Swiggy", "Payment of ₹85.00 successful to Chai Point", "UPI payment to AMAZON"
+        Pattern.compile("(?i)(?:paid|sent|transferred|payment|upi\\s+payment)\\s*(?:of)?\\s*(?:rs\\.?|inr|₹)?[\\d,.]*\\s*(?:successful)?\\s*(?:to|towards)\\s+([a-zA-Z0-9@._&'\\-\\s]{2,45})"),
         // e.g. "Received ₹1,000 from Rohit Sharma", "Refund of ₹300 from Uber", "Money received from 9876543210"
-        Pattern.compile("(?i)(?:received|credited|refund|money\\s+received)\\s*(?:of)?\\s*(?:rs\\.?|inr|₹)?[\\d,.]*\\s*(?:from)\\s+([a-zA-Z0-9@._'\\-\\s]{2,40})"),
+        Pattern.compile("(?i)(?:received|credited|refund|money\\s+received)\\s*(?:to\\s+your\\s+account\\s*)?(?:of)?\\s*(?:rs\\.?|inr|₹)?[\\d,.]*\\s*(?:from|by)\\s+([a-zA-Z0-9@._&'\\-\\s]{2,45})"),
         // e.g. "Karan sent you ₹750"
         Pattern.compile("(?i)([a-zA-Z0-9@._'\\-\\s]{2,30})\\s+(?:sent\\s+you)"),
         // e.g. "to Swiggy", "to 7308080808"
-        Pattern.compile("(?i)(?:\\bto\\s+)([a-zA-Z0-9@._'\\-\\s]{2,40})"),
+        Pattern.compile("(?i)(?:\\bto\\s+)([a-zA-Z0-9@._&'\\-\\s]{2,45})"),
         // e.g. "from Amit"
-        Pattern.compile("(?i)(?:\\bfrom\\s+)([a-zA-Z0-9@._'\\-\\s]{2,40})"),
+        Pattern.compile("(?i)(?:\\bfrom\\s+)([a-zA-Z0-9@._&'\\-\\s]{2,45})"),
         // e.g. "at Starbucks Coffee", "at Dominos"
-        Pattern.compile("(?i)(?:\\bat\\s+)([a-zA-Z0-9&._'\\-\\s]{2,35})")
+        Pattern.compile("(?i)(?:\\bat\\s+)([a-zA-Z0-9&._'\\-\\s]{2,40})")
     )
 
     private val GENERIC_IGNORE_WORDS = setOf(
         "upi", "vpa", "account", "a/c", "acct", "bank", "card", "wallet",
         "payment", "transfer", "self", "atm", "branch", "sms", "alert",
         "successful", "done", "using", "via", "your", "the", "credited", "debited",
-        "debit", "credit", "inr", "rs", "rupees", "balance", "total", "notification", "transaction"
+        "debit", "credit", "inr", "rs", "rupees", "balance", "total", "notification", "transaction",
+        "reference", "utr", "rrn", "ref", "unknown", "na", "none", "null", "customer", "dear customer"
     )
 
     private val PAYMENT_PROVIDERS_AND_BANKS = setOf(
@@ -111,28 +114,29 @@ object PaymentRecipientExtractor {
         val candidate = rawCandidate.trim().trimEnd('.', ',', '-', ':')
         if (candidate.isBlank()) return ExtractedRecipientInfo()
 
-        // 1. UPI VPA check (contains '@')
+        // 1. UPI VPA check (contains '@'): separates `<vpa>` and optional trailing `<Payee Name>`
         if (candidate.contains("@")) {
-            val parts = candidate.split("@")
+            val vpaMatch = Regex("^([a-zA-Z0-9.\\-_]+@[a-zA-Z0-9.\\-_]+)(?:\\s+(.+))?$").find(candidate)
+            val vpa = vpaMatch?.groupValues?.getOrNull(1)?.trim() ?: candidate
+            val trailingNameRaw = vpaMatch?.groupValues?.getOrNull(2)?.trim()?.takeIf { it.isNotBlank() }
+
+            val parts = vpa.split("@")
             val prefix = parts.getOrNull(0)?.trim() ?: ""
             val phoneMatch = INDIAN_PHONE_REGEX.matchEntire(prefix) ?: GENERIC_PHONE_REGEX.matchEntire(prefix)
-            return if (phoneMatch != null) {
-                // e.g. 7308080808@paytm -> phone: 7308080808, upiId: 7308080808@paytm, merchant: null
-                val cleanPhone = phoneMatch.groupValues[1]
-                ExtractedRecipientInfo(
-                    merchantName = null,
-                    phoneNumber = cleanPhone,
-                    upiId = candidate
-                )
+            val phone = phoneMatch?.groupValues?.getOrNull(1)
+
+            // ✅ Preserve explicit payee/merchant name appearing after VPA (e.g. "rahul@okaxis RAHUL SHARMA")
+            val validatedTrailingMerchant = trailingNameRaw?.let { classifyPlainTextName(it) }
+            val fallbackBusiness = if (validatedTrailingMerchant == null && phone == null && isLikelyBusinessName(prefix)) {
+                prefix
             } else {
-                // e.g. swiggy@icici or user@okaxis
-                val cleanMerchant = if (isLikelyBusinessName(prefix)) prefix else null
-                ExtractedRecipientInfo(
-                    merchantName = cleanMerchant,
-                    phoneNumber = null,
-                    upiId = candidate
-                )
+                null
             }
+            return ExtractedRecipientInfo(
+                merchantName = validatedTrailingMerchant ?: fallbackBusiness,
+                phoneNumber = phone,
+                upiId = vpa
+            )
         }
 
         // 2. Pure Phone number check (10-digit Indian phone number)
@@ -165,12 +169,24 @@ object PaymentRecipientExtractor {
         }
 
         // 6. Valid Merchant / Payee name
-        val cleanMerchant = candidate.take(35).trim()
+        val cleanMerchant = candidate.take(40).trim()
         return ExtractedRecipientInfo(
             merchantName = cleanMerchant,
             phoneNumber = null,
             upiId = null
         )
+    }
+
+    private fun classifyPlainTextName(rawName: String): String? {
+        val cleaned = rawName.trim().trimEnd('.', ',', '-', ':')
+        if (cleaned.isBlank() || cleaned.contains("@")) return null
+        val digitsOnly = cleaned.replace(Regex("[\\s\\-]"), "")
+        if (INDIAN_PHONE_REGEX.matches(digitsOnly) || GENERIC_PHONE_REGEX.matches(digitsOnly)) return null
+        if (digitsOnly.length >= 4 && digitsOnly.all { it.isDigit() }) return null
+        val lower = cleaned.lowercase(Locale.ROOT)
+        if (GENERIC_IGNORE_WORDS.contains(lower) || isPaymentProviderOrBank(lower)) return null
+        if (cleaned.count { it.isLetter() } < 2) return null
+        return cleaned.take(40).trim()
     }
 
     private fun isLikelyBusinessName(vpaPrefix: String): Boolean {

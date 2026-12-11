@@ -33,7 +33,7 @@ data class NotificationClassificationResult(
 object NotificationCategoryClassifier {
 
     private val OTP_PATTERNS = listOf(
-        Pattern.compile("(?i)\\b(otp|one\\s*time\\s*password|verification\\s*code|secret\\s*code|auth\\s*code)\\b"),
+        Pattern.compile("(?i)\\b(otp|one\\s*time\\s*password|verification\\s*code|secret\\s*code)\\b"),
         Pattern.compile("(?i)\\b(is\\s+your\\s+otp|use\\s+code|do\\s+not\\s+share|valid\\s+for\\s+\\d+\\s+mins?)\\b")
     )
 
@@ -74,7 +74,9 @@ object NotificationCategoryClassifier {
         Pattern.compile("(?i)(?:rs\\.?|inr|₹)\\s*[\\d,]+(?:\\.\\d{1,2})?\\s*(?:debited|paid|spent|withdrawn|sent|deducted|transferred)"),
         Pattern.compile("(?i)(?:paid\\s+to|sent\\s+to|payment\\s+to|transferred\\s+to)\\s+[a-zA-Z0-9@._\\-\\s]{2,30}"),
         Pattern.compile("(?i)(?:payment\\s+of\\s*(?:rs\\.?|inr|₹)?\\s*[\\d,]+(?:\\.\\d{1,2})?\\s*(?:to\\s+[a-zA-Z0-9@._\\-\\s]+)?(?:is|was)?\\s*successful)"),
-        Pattern.compile("(?i)(?:upi\\s*lite\\s*top-?up\\s*(?:amounting\\s*to)?|added\\s*money\\s*to\\s*upi\\s*lite)")
+        Pattern.compile("(?i)(?:upi\\s*lite\\s*top-?up\\s*(?:amounting\\s*to)?|added\\s*money\\s*to\\s*upi\\s*lite)"),
+        Pattern.compile("(?i)thank\\s+you\\s+for\\s+using\\s+(?:your\\s+)?[a-zA-Z\\s]*card\\s+.*?(?:for|of)\\s*(?:rs\\.?|inr|₹)\\s*[\\d,]+"),
+        Pattern.compile("(?i)(?:upi\\s+)?(?:transaction|txn)\\s+(?:of|for)\\s+(?:rs\\.?|inr|₹)\\s*[\\d,]+(?:\\.\\d{1,2})?\\s+(?:is\\s+)?(?:debited|successful|done|completed)")
     )
 
     private val CONFIRMED_CREDIT_PATTERNS = listOf(

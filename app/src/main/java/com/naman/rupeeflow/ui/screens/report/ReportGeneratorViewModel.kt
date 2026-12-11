@@ -6,11 +6,13 @@ import androidx.lifecycle.viewModelScope
 import com.naman.rupeeflow.data.repository.CategoryRepository
 import com.naman.rupeeflow.data.repository.ExpenseGroupRepository
 import com.naman.rupeeflow.data.repository.ReportDraftRepository
+import com.naman.rupeeflow.data.repository.TagRepository
 import com.naman.rupeeflow.data.repository.TransactionRepository
 import com.naman.rupeeflow.domain.model.Category
 import com.naman.rupeeflow.domain.model.PaymentMethod
 import com.naman.rupeeflow.domain.model.ReportDraft
 import com.naman.rupeeflow.domain.model.ReportPeriodType
+import com.naman.rupeeflow.domain.model.Tag
 import com.naman.rupeeflow.domain.model.Transaction
 import com.naman.rupeeflow.domain.model.TransactionType
 import com.naman.rupeeflow.domain.model.TransactionStatus
@@ -21,6 +23,7 @@ import com.naman.rupeeflow.report.ExpenseGroupReportItem
 import com.naman.rupeeflow.report.ParticipantReportItem
 import com.naman.rupeeflow.report.PdfReportGenerator
 import com.naman.rupeeflow.report.ReportGenerationData
+import com.naman.rupeeflow.report.TagReportItem
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 import java.io.File
@@ -52,6 +55,13 @@ data class ReportGeneratorUiState(
     val categoryBreakdown: List<CategoryReportItem> = emptyList(),
     val expenseGroupBreakdown: List<ExpenseGroupReportItem> = emptyList(),
     val participantBreakdown: List<ParticipantReportItem> = emptyList(),
+    // ✅ Tag filter & tag-wise report breakdown
+    val availableTags: List<Tag> = emptyList(),
+    val selectedTagFilterId: Long? = null, // null = All Tags, -1L = Uncategorized, >0L = specific Tag
+    val selectedTagLabel: String = "All Tags",
+    val averageTransactionPaise: Long = 0L,
+    val highestTransactionPaise: Long = 0L,
+    val tagBreakdown: List<TagReportItem> = emptyList(),
     val savedDrafts: List<ReportDraft> = emptyList(),
     val generatedPdfFile: File? = null,
     val isGeneratingPdf: Boolean = false,
@@ -65,7 +75,8 @@ class ReportGeneratorViewModel(
     private val transactionRepository: TransactionRepository,
     private val categoryRepository: CategoryRepository,
     private val reportDraftRepository: ReportDraftRepository,
-    private val expenseGroupRepository: ExpenseGroupRepository? = null
+    private val expenseGroupRepository: ExpenseGroupRepository? = null,
+    private val tagRepository: TagRepository? = null
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(ReportGeneratorUiState())
@@ -79,15 +90,23 @@ class ReportGeneratorViewModel(
 
     private fun loadData() {
         viewModelScope.launch {
+            val tagsFlow = tagRepository?.getAllTags() ?: flowOf(emptyList())
             combine(
                 transactionRepository.getAllTransactions(),
-                reportDraftRepository.getAllDrafts()
-            ) { txns, drafts ->
-                Pair(txns, drafts)
-            }.collect { (txns, drafts) ->
+                reportDraftRepository.getAllDrafts(),
+                tagsFlow
+            ) { txns, drafts, tags ->
+                Triple(txns, drafts, tags)
+            }.collect { (txns, drafts, tags) ->
                 allTransactions = txns
                 _uiState.update { current ->
-                    recomputeMetrics(current.copy(savedDrafts = drafts, isLoading = false))
+                    recomputeMetrics(
+                        current.copy(
+                            savedDrafts = drafts,
+                            availableTags = tags,
+                            isLoading = false
+                        )
+                    )
                 }
             }
         }
@@ -234,6 +253,12 @@ class ReportGeneratorViewModel(
         }
     }
 
+    fun selectTagFilter(tagId: Long?) {
+        _uiState.update { current ->
+            recomputeMetrics(current.copy(selectedTagFilterId = tagId, generatedPdfFile = null))
+        }
+    }
+
     fun toggleTransactionExclusion(transactionId: Long) {
         _uiState.update { current ->
             val updatedExclusions = if (current.excludedTransactionIds.contains(transactionId)) {
@@ -333,7 +358,11 @@ class ReportGeneratorViewModel(
                     grossBillsPaise = state.grossBillsPaise,
                     categoryBreakdown = state.categoryBreakdown,
                     expenseGroupBreakdown = state.expenseGroupBreakdown,
-                    participantBreakdown = state.participantBreakdown
+                    participantBreakdown = state.participantBreakdown,
+                    selectedTagLabel = state.selectedTagLabel,
+                    averageTransactionPaise = state.averageTransactionPaise,
+                    highestTransactionPaise = state.highestTransactionPaise,
+                    tagBreakdown = state.tagBreakdown
                 )
 
                 val file = PdfReportGenerator.generatePdf(context, data)
@@ -413,8 +442,19 @@ class ReportGeneratorViewModel(
             } else true
         }
 
-        // Apply report exclusions (never modifies actual database data!)
-        val included = inRangeWithPersonalShare.filter { txn ->
+        // Apply report exclusions & Tag filter (never modifies actual database data!)
+        val tagLookup = state.availableTags.associateBy { it.id }
+        val selectedTagLabel = when (state.selectedTagFilterId) {
+            null -> "All Tags"
+            UNCATEGORIZED_TAG_FILTER_ID -> "Uncategorized"
+            else -> tagLookup[state.selectedTagFilterId]?.name ?: "Tag"
+        }
+        val tagFilteredInRange = when (state.selectedTagFilterId) {
+            null -> inRangeWithPersonalShare // All Tags includes Uncategorized
+            UNCATEGORIZED_TAG_FILTER_ID -> inRangeWithPersonalShare.filter { (it.tagId ?: it.tag?.id) == null }
+            else -> inRangeWithPersonalShare.filter { (it.tagId ?: it.tag?.id) == state.selectedTagFilterId }
+        }
+        val included = tagFilteredInRange.filter { txn ->
             !state.excludedTransactionIds.contains(txn.id) && !txn.isIgnored
         }
 
@@ -494,8 +534,31 @@ class ReportGeneratorViewModel(
             )
         }.sortedByDescending { it.sharePaise }
 
+        val expenseAmounts = included.mapNotNull {
+            val amt = com.naman.rupeeflow.domain.ledger.PersonalFinancialAggregator.calculatePersonalExpenseForPeriod(it, startMillis, endMillis + 1)
+            if (amt > 0L) amt else null
+        }
+        val avgTxnPaise = if (expenseAmounts.isNotEmpty()) totalExpensesPaise / expenseAmounts.size else 0L
+        val highestTxnPaise = expenseAmounts.maxOrNull() ?: 0L
+
+        val tagBreakdown = included
+            .mapNotNull { txn ->
+                val amt = com.naman.rupeeflow.domain.ledger.PersonalFinancialAggregator.calculatePersonalExpenseForPeriod(txn, startMillis, endMillis + 1)
+                if (amt > 0L) {
+                    val tagName = txn.tag?.name ?: txn.tagId?.let { tagLookup[it]?.name } ?: "Uncategorized"
+                    tagName to amt
+                } else null
+            }
+            .groupBy { it.first }
+            .map { (tagName, list) ->
+                val sum = list.safeSumOf { it.second }
+                val pct = if (totalExpensesPaise > 0L) (sum.toDouble() / totalExpensesPaise.toDouble()) * 100.0 else 0.0
+                TagReportItem(tagName = tagName, amountPaise = sum, percentage = pct, transactionCount = list.size)
+            }
+            .sortedByDescending { it.amountPaise }
+
         return state.copy(
-            rawTransactionsInRange = inRangeWithPersonalShare,
+            rawTransactionsInRange = tagFilteredInRange,
             includedTransactions = included,
             totalExpensesPaise = totalExpensesPaise,
             totalIncomePaise = totalIncomePaise,
@@ -506,7 +569,15 @@ class ReportGeneratorViewModel(
             grossBillsPaise = grossBillsPaise,
             categoryBreakdown = categoryBreakdown,
             expenseGroupBreakdown = expenseGroupBreakdown,
-            participantBreakdown = participantBreakdown
+            participantBreakdown = participantBreakdown,
+            selectedTagLabel = selectedTagLabel,
+            averageTransactionPaise = avgTxnPaise,
+            highestTransactionPaise = highestTxnPaise,
+            tagBreakdown = tagBreakdown
         )
+    }
+
+    companion object {
+        const val UNCATEGORIZED_TAG_FILTER_ID = -1L
     }
 }

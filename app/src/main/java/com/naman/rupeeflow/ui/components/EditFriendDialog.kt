@@ -57,6 +57,7 @@ fun EditFriendDialog(
     var upiVerifiedName by remember { mutableStateOf(friend.upiVerifiedName ?: "") }
     var notes by remember { mutableStateOf(friend.notes ?: "") }
     var profileImagePath by remember { mutableStateOf(friend.profileImagePath) }
+    var showPhotoViewer by remember { mutableStateOf(false) }
     var isSaving by remember { mutableStateOf(false) }
 
     // Validation error states
@@ -180,6 +181,18 @@ fun EditFriendDialog(
 
                 Spacer(modifier = Modifier.height(14.dp))
 
+                if (showPhotoViewer) {
+                    FriendPhotoViewerDialog(
+                        friendName = name.ifBlank { friend.name },
+                        profileImagePath = profileImagePath,
+                        onDismiss = { showPhotoViewer = false },
+                        onChangePhoto = { galleryLauncher.launch("image/*") },
+                        onRemovePhoto = if (profileImagePath != null) {
+                            { profileImagePath = null }
+                        } else null
+                    )
+                }
+
                 // Profile Image Picker & Clear
                 Box(
                     modifier = Modifier
@@ -195,7 +208,7 @@ fun EditFriendDialog(
                             modifier = Modifier
                                 .size(76.dp)
                                 .clip(CircleShape)
-                                .clickable { galleryLauncher.launch("image/*") },
+                                .clickable { showPhotoViewer = true },
                             contentScale = ContentScale.Crop
                         )
                     } else {
@@ -204,7 +217,7 @@ fun EditFriendDialog(
                                 .size(76.dp)
                                 .clip(CircleShape)
                                 .background(AppTheme.colors.primaryAccentContainer)
-                                .clickable { galleryLauncher.launch("image/*") },
+                                .clickable { showPhotoViewer = true },
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(

@@ -16,10 +16,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
+import com.naman.rupeeflow.RupeeFlowApplication
 import com.naman.rupeeflow.domain.model.Friend
 import com.naman.rupeeflow.domain.model.FriendBalanceStatus
 import com.naman.rupeeflow.domain.model.PaymentMethod
@@ -48,6 +50,12 @@ fun SettleUpDialog(
     var selectedMethod by remember { mutableStateOf(PaymentMethod.UPI) }
     var notes by remember { mutableStateOf("") }
     var referenceNumber by remember { mutableStateOf("") }
+    var selectedTagId by remember { mutableStateOf<Long?>(null) }
+    val settleContext = LocalContext.current
+    val settleTags by remember(settleContext) {
+        val repo = (settleContext.applicationContext as? RupeeFlowApplication)?.appContainer?.tagRepository
+        repo?.getAllTags() ?: kotlinx.coroutines.flow.flowOf(emptyList())
+    }.collectAsState(initial = emptyList())
 
     val amountPaise = remember(amountText) { CurrencyUtils.parseInputToPaise(amountText) }
 
@@ -239,6 +247,15 @@ fun SettleUpDialog(
                     shape = RoundedCornerShape(12.dp)
                 )
 
+                if (settleTags.isNotEmpty()) {
+                    Spacer(modifier = Modifier.height(12.dp))
+                    TagSelectorSection(
+                        tags = settleTags,
+                        selectedTagId = selectedTagId,
+                        onTagSelected = { selectedTagId = it }
+                    )
+                }
+
                 Spacer(modifier = Modifier.height(16.dp))
 
                 // Recipient UPI ID or Phone info when user is paying friend
@@ -349,7 +366,8 @@ fun SettleUpDialog(
                             settlementDate = System.currentTimeMillis(),
                             paymentMethod = selectedMethod,
                             referenceNumber = referenceNumber.takeIf { it.isNotBlank() },
-                            notes = notes.takeIf { it.isNotBlank() }
+                            notes = notes.takeIf { it.isNotBlank() },
+                            tagId = selectedTagId
                         )
                         onConfirm(settlement)
                         onDismiss()

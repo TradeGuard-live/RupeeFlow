@@ -1,5 +1,6 @@
 import java.util.Properties
 import java.io.FileInputStream
+import java.net.URI
 
 plugins {
     id("com.android.application")
@@ -28,6 +29,26 @@ android {
         ksp {
             arg("room.schemaLocation", "$projectDir/schemas")
         }
+
+        // ✅ Configurable HTTPS host & base URL for shareable UPI payment links (replaces deprecated Dynamic Links)
+        val paymentLinkBaseUrl = (project.findProperty("RUPEEFLOW_PAYMENT_LINK_BASE_URL") as? String)
+            ?.trim()
+            ?.trimEnd('/')
+            ?.takeIf { it.startsWith("https://") }
+            ?: "https://rupeeflow-pay.web.app/pay"
+        val parsedHost = try {
+            URI(paymentLinkBaseUrl).host ?: "rupeeflow-pay.web.app"
+        } catch (_: Exception) {
+            "rupeeflow-pay.web.app"
+        }
+        val parsedPathPrefix = try {
+            URI(paymentLinkBaseUrl).path?.takeIf { it.isNotBlank() } ?: "/pay"
+        } catch (_: Exception) {
+            "/pay"
+        }
+        buildConfigField("String", "PAYMENT_LINK_BASE_URL", "\"$paymentLinkBaseUrl\"")
+        manifestPlaceholders["paymentLinkHost"] = parsedHost
+        manifestPlaceholders["paymentLinkPathPrefix"] = parsedPathPrefix
     }
 
     // Production release signing config with permanent release/upload keystore requirement (NO debug fallback)
@@ -180,8 +201,9 @@ dependencies {
     // Coroutines
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
 
-    // QR Code Generation
+    // QR Code Generation & Scanning
     implementation("com.google.zxing:core:3.5.3")
+    implementation("com.google.android.gms:play-services-code-scanner:16.1.0")
 
     implementation("com.google.android.gms:play-services-auth:21.2.0")
     implementation("com.google.api-client:google-api-client-android:2.7.0")

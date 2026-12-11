@@ -34,9 +34,12 @@ import java.io.File
         ExpenseAllocationEntity::class,
         TransactionItemEntity::class,
         TransactionItemAllocationEntity::class,
-        TransactionIngestionKeyEntity::class
+        TransactionIngestionKeyEntity::class,
+        TagEntity::class,
+        TransactionTagEntity::class,
+        PaymentRequestEntity::class
     ],
-    version = 17, // Version 17: atomic cross-source transaction deduplication
+    version = 20, // Version 20: Tags, transaction_tags join table, payment_requests, and review/sync indexes
     exportSchema = true // Schema export enabled
 )
 @TypeConverters(Converters::class)
@@ -56,6 +59,8 @@ abstract class RupeeFlowDatabase : RoomDatabase() {
     abstract fun savingsGoalDao(): SavingsGoalDao
     abstract fun savingsEntryDao(): SavingsEntryDao
     abstract fun expenseAllocationDao(): ExpenseAllocationDao
+    abstract fun tagDao(): TagDao
+    abstract fun paymentRequestDao(): PaymentRequestDao
 
     companion object {
         @Volatile
@@ -1082,6 +1087,106 @@ abstract class RupeeFlowDatabase : RoomDatabase() {
             }
         }
 
+        // Migration from version 17 to 18: UPI payment initiation & reconciliation metadata
+        val MIGRATION_17_18 = object : Migration(17, 18) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `transactions` ADD COLUMN `internalTransactionId` TEXT DEFAULT NULL")
+                db.execSQL("ALTER TABLE `transactions` ADD COLUMN `reconciliationSource` TEXT DEFAULT NULL")
+                db.execSQL("ALTER TABLE `transactions` ADD COLUMN `reconciledAt` INTEGER DEFAULT NULL")
+                db.execSQL("ALTER TABLE `transactions` ADD COLUMN `bankConfirmationArrived` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `transactions` ADD COLUMN `upiFailureReason` TEXT DEFAULT NULL")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_transactions_internalTransactionId` ON `transactions` (`internalTransactionId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_transactions_referenceNumber` ON `transactions` (`referenceNumber`)")
+            }
+        }
+
+        // ✅ Non-destructive migration from version 18 to 19: detectedTitle on pending_transactions
+        val MIGRATION_18_19 = object : Migration(18, 19) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `pending_transactions` ADD COLUMN `detectedTitle` TEXT DEFAULT NULL")
+            }
+        }
+
+        // ✅ Non-destructive migration from version 19 to 20:
+        // Adds tags, transaction_tags, payment_requests, transaction tagId/review metadata & performance indexes.
+        val MIGRATION_19_20 = object : Migration(19, 20) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("""
+                    CREATE TABLE IF NOT EXISTS `tags` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `name` TEXT NOT NULL,
+                        `normalizedName` TEXT NOT NULL,
+                        `colorHex` TEXT NOT NULL DEFAULT '#6366F1',
+                        `isDefault` INTEGER NOT NULL DEFAULT 0,
+                        `createdAt` INTEGER NOT NULL,
+                        `updatedAt` INTEGER NOT NULL
+                    )
+                """.trimIndent())
+                db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS `index_tags_normalizedName` ON `tags` (`normalizedName`)")
+
+                db.execSQL("""
+                    CREATE TABLE IF NOT EXISTS `transaction_tags` (
+                        `transactionId` INTEGER NOT NULL,
+                        `tagId` INTEGER NOT NULL,
+                        `isPrimary` INTEGER NOT NULL DEFAULT 1,
+                        `assignedAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`transactionId`, `tagId`),
+                        FOREIGN KEY(`transactionId`) REFERENCES `transactions`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE,
+                        FOREIGN KEY(`tagId`) REFERENCES `tags`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE
+                    )
+                """.trimIndent())
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_transaction_tags_transactionId` ON `transaction_tags` (`transactionId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_transaction_tags_tagId` ON `transaction_tags` (`tagId`)")
+
+                db.execSQL("""
+                    CREATE TABLE IF NOT EXISTS `payment_requests` (
+                        `requestId` TEXT NOT NULL,
+                        `friendId` INTEGER,
+                        `settlementId` INTEGER,
+                        `transactionId` INTEGER,
+                        `receiverName` TEXT NOT NULL,
+                        `receiverUpiId` TEXT NOT NULL,
+                        `amountPaise` INTEGER NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `description` TEXT NOT NULL,
+                        `paymentUrl` TEXT NOT NULL,
+                        `status` TEXT NOT NULL,
+                        `verificationStatus` TEXT NOT NULL,
+                        `matchedUtr` TEXT,
+                        `createdAt` INTEGER NOT NULL,
+                        `expiresAt` INTEGER NOT NULL,
+                        `updatedAt` INTEGER NOT NULL,
+                        `openedAt` INTEGER,
+                        PRIMARY KEY(`requestId`)
+                    )
+                """.trimIndent())
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_payment_requests_status` ON `payment_requests` (`status`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_payment_requests_createdAt` ON `payment_requests` (`createdAt`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_payment_requests_expiresAt` ON `payment_requests` (`expiresAt`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_payment_requests_matchedUtr` ON `payment_requests` (`matchedUtr`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_payment_requests_friendId` ON `payment_requests` (`friendId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_payment_requests_settlementId` ON `payment_requests` (`settlementId`)")
+
+                db.execSQL("ALTER TABLE `transactions` ADD COLUMN `tagId` INTEGER DEFAULT NULL")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_transactions_tagId` ON `transactions` (`tagId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_transactions_transactionType` ON `transactions` (`transactionType`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_transactions_source` ON `transactions` (`source`)")
+
+                db.execSQL("ALTER TABLE `settlements` ADD COLUMN `tagId` INTEGER DEFAULT NULL")
+                db.execSQL("ALTER TABLE `pending_transactions` ADD COLUMN `tagId` INTEGER DEFAULT NULL")
+                db.execSQL("ALTER TABLE `pending_transactions` ADD COLUMN `verificationStatus` TEXT DEFAULT NULL")
+                db.execSQL("ALTER TABLE `pending_transactions` ADD COLUMN `reviewReason` TEXT DEFAULT NULL")
+
+                val now = System.currentTimeMillis()
+                for (tag in DEFAULT_TAGS) {
+                    db.execSQL(
+                        "INSERT OR IGNORE INTO `tags` (`name`, `normalizedName`, `colorHex`, `isDefault`, `createdAt`, `updatedAt`) VALUES (?, ?, ?, 1, ?, ?)",
+                        arrayOf<Any>(tag.name, tag.normalizedName, tag.colorHex, now, now)
+                    )
+                }
+            }
+        }
+
         val MIGRATION_14_16 = object : Migration(14, 16) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 MIGRATION_14_15.migrate(db)
@@ -1196,7 +1301,7 @@ abstract class RupeeFlowDatabase : RoomDatabase() {
                         MIGRATION_12_13, MIGRATION_11_13, MIGRATION_10_13, MIGRATION_9_13, MIGRATION_8_13, MIGRATION_7_13, MIGRATION_6_13, MIGRATION_5_13, MIGRATION_1_13,
                         MIGRATION_13_14, MIGRATION_12_14, MIGRATION_11_14, MIGRATION_10_14, MIGRATION_9_14, MIGRATION_8_14, MIGRATION_7_14, MIGRATION_6_14, MIGRATION_5_14, MIGRATION_1_14,
                         MIGRATION_14_15, MIGRATION_13_15, MIGRATION_12_15, MIGRATION_11_15, MIGRATION_10_15, MIGRATION_9_15, MIGRATION_8_15, MIGRATION_7_15, MIGRATION_6_15, MIGRATION_5_15, MIGRATION_1_15,
-                        MIGRATION_15_16, MIGRATION_16_17, MIGRATION_14_16, MIGRATION_13_16, MIGRATION_12_16, MIGRATION_11_16, MIGRATION_10_16, MIGRATION_9_16, MIGRATION_8_16, MIGRATION_7_16, MIGRATION_6_16, MIGRATION_5_16, MIGRATION_1_16
+                        MIGRATION_15_16, MIGRATION_16_17, MIGRATION_17_18, MIGRATION_18_19, MIGRATION_19_20, MIGRATION_14_16, MIGRATION_13_16, MIGRATION_12_16, MIGRATION_11_16, MIGRATION_10_16, MIGRATION_9_16, MIGRATION_8_16, MIGRATION_7_16, MIGRATION_6_16, MIGRATION_5_16, MIGRATION_1_16
                     )
                     .addCallback(DatabaseCallback(scope))
                     // Destructive migration removed! Data preservation guaranteed.
@@ -1224,6 +1329,21 @@ abstract class RupeeFlowDatabase : RoomDatabase() {
             CategoryEntity(name = "Other", iconName = "category", colorHex = "#94A3B8", isDefault = true)
         )
 
+        val DEFAULT_TAGS = listOf(
+            TagEntity(name = "Hostel", normalizedName = "hostel", colorHex = "#6366F1", isDefault = true),
+            TagEntity(name = "Home", normalizedName = "home", colorHex = "#10B981", isDefault = true),
+            TagEntity(name = "Food", normalizedName = "food", colorHex = "#F97316", isDefault = true),
+            TagEntity(name = "Travel", normalizedName = "travel", colorHex = "#06B6D4", isDefault = true),
+            TagEntity(name = "Shopping", normalizedName = "shopping", colorHex = "#EC4899", isDefault = true),
+            TagEntity(name = "Education", normalizedName = "education", colorHex = "#8B5CF6", isDefault = true),
+            TagEntity(name = "Medical", normalizedName = "medical", colorHex = "#EF4444", isDefault = true),
+            TagEntity(name = "Personal", normalizedName = "personal", colorHex = "#64748B", isDefault = true),
+            TagEntity(name = "Family", normalizedName = "family", colorHex = "#14B8A6", isDefault = true),
+            TagEntity(name = "Bills", normalizedName = "bills", colorHex = "#EAB308", isDefault = true),
+            TagEntity(name = "Entertainment", normalizedName = "entertainment", colorHex = "#F43F5E", isDefault = true),
+            TagEntity(name = "Other", normalizedName = "other", colorHex = "#94A3B8", isDefault = true)
+        )
+
         private class DatabaseCallback(
             private val scope: CoroutineScope
         ) : RoomDatabase.Callback() {
@@ -1232,6 +1352,7 @@ abstract class RupeeFlowDatabase : RoomDatabase() {
                 INSTANCE?.let { database ->
                     scope.launch(Dispatchers.IO) {
                         populateDefaultCategories(database.categoryDao())
+                        populateDefaultTags(database.tagDao())
                     }
                 }
             }
@@ -1239,6 +1360,12 @@ abstract class RupeeFlowDatabase : RoomDatabase() {
             private suspend fun populateDefaultCategories(categoryDao: CategoryDao) {
                 if (categoryDao.getCount() == 0) {
                     categoryDao.insertCategories(DEFAULT_CATEGORIES)
+                }
+            }
+
+            private suspend fun populateDefaultTags(tagDao: TagDao) {
+                if (tagDao.getCount() == 0) {
+                    tagDao.insertDefaultTags(DEFAULT_TAGS)
                 }
             }
         }

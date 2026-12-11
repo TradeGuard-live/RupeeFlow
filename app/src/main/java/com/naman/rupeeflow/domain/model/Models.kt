@@ -29,6 +29,60 @@ data class Category(
     val isDefault: Boolean = false
 )
 
+data class Tag(
+    val id: Long = 0,
+    val name: String,
+    val normalizedName: String = name.trim().lowercase(),
+    val colorHex: String = "#6366F1",
+    val isDefault: Boolean = false,
+    val createdAt: Long = System.currentTimeMillis(),
+    val updatedAt: Long = System.currentTimeMillis()
+)
+
+data class TagSpending(
+    val tag: Tag?, // null represents Uncategorized
+    val displayName: String,
+    val colorHex: String,
+    val totalSpentPaise: Long,
+    val percentageOfTotal: Float,
+    val transactionCount: Int,
+    val averageTransactionPaise: Long = 0L,
+    val highestTransactionPaise: Long = 0L
+)
+
+data class PaymentRequest(
+    val requestId: String,
+    val friendId: Long? = null,
+    val settlementId: Long? = null,
+    val transactionId: Long? = null,
+    val receiverName: String,
+    val receiverUpiId: String,
+    val amountPaise: Long,
+    val title: String,
+    val description: String = "",
+    val paymentUrl: String,
+    val status: SettlementPaymentStatus = SettlementPaymentStatus.CREATED,
+    val verificationStatus: SettlementVerificationStatus = SettlementVerificationStatus.PENDING,
+    val matchedUtr: String? = null,
+    val createdAt: Long = System.currentTimeMillis(),
+    val expiresAt: Long = System.currentTimeMillis() + 24L * 60L * 60L * 1000L,
+    val updatedAt: Long = System.currentTimeMillis(),
+    val openedAt: Long? = null
+) {
+    val isExpired: Boolean get() = System.currentTimeMillis() > expiresAt
+    val isVerifiedPaid: Boolean
+        get() = status == SettlementPaymentStatus.SUCCESS &&
+            (verificationStatus == SettlementVerificationStatus.AUTOMATIC_VERIFIED ||
+                verificationStatus == SettlementVerificationStatus.MANUAL_UNVERIFIED)
+}
+
+data class BankEmailSupportInfo(
+    val bankName: String,
+    val smsSupported: Boolean,
+    val emailSupported: Boolean,
+    val notes: String
+)
+
 // Friend Group domain model for organizing friends and group splitting
 data class FriendGroup(
     val id: Long = 0,
@@ -150,7 +204,10 @@ data class TransactionLocation(
     val locationCapturedAt: Long = System.currentTimeMillis(),
     val locationSource: LocationSource = LocationSource.MANUAL_COORDINATES,
     val locationLabel: String? = null,
-    val googleMapsUrl: String? = null
+    val googleMapsUrl: String? = null,
+    val tagId: Long? = null,
+    val verificationStatus: SettlementVerificationStatus? = null,
+    val reviewReason: String? = null
 ) {
     fun isValid(): Boolean {
         return !latitude.isNaN() && !latitude.isInfinite() &&
@@ -205,6 +262,13 @@ data class Transaction(
     val spreadEndDate: Long? = null,
     val allocations: List<ExpenseAllocation> = emptyList(),
     val items: List<TransactionItem> = emptyList(),
+    val internalTransactionId: String? = null,
+    val reconciliationSource: String? = null,
+    val reconciledAt: Long? = null,
+    val bankConfirmationArrived: Boolean = false,
+    val upiFailureReason: String? = null,
+    val tagId: Long? = null,
+    val tag: Tag? = null,
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis()
 ) {
@@ -212,6 +276,10 @@ data class Transaction(
         get() = isSpread && spreadDurationDays > 1
     val isIgnored: Boolean
         get() = transactionStatus == TransactionStatus.IGNORED
+    val isPendingPayment: Boolean
+        get() = transactionStatus == TransactionStatus.PENDING
+    val isFailedOrCancelled: Boolean
+        get() = transactionStatus == TransactionStatus.FAILED || transactionStatus == TransactionStatus.CANCELLED
 
     val isSplit: Boolean
         get() = participants.size > 1 || (participants.isNotEmpty() && participants.any { it.friendId != null })
@@ -296,7 +364,8 @@ data class Settlement(
     val upiTransactionRef: String? = null,
     val upiResponseRaw: String? = null,
     val upiPayerVpa: String? = null,
-    val upiReceiverVpa: String? = null
+    val upiReceiverVpa: String? = null,
+    val tagId: Long? = null
 ) {
     val affectsLedger: Boolean
         get() = if (paymentMethod != PaymentMethod.UPI) {
@@ -319,6 +388,7 @@ data class PendingTransaction(
     val detectedMerchant: String? = null,
     val rawMerchant: String? = null,
     val merchantNormalized: String? = null,
+    val detectedTitle: String? = null,
     val sourcePackage: String? = null,
     val phoneNumber: String? = null,
     val upiId: String? = null,
@@ -334,7 +404,10 @@ data class PendingTransaction(
     val locationCapturedAt: Long? = null,
     val locationSource: LocationSource? = null,
     val locationLabel: String? = null,
-    val googleMapsUrl: String? = null
+    val googleMapsUrl: String? = null,
+    val tagId: Long? = null,
+    val verificationStatus: SettlementVerificationStatus? = null,
+    val reviewReason: String? = null
 ) {
     val hasLocation: Boolean
         get() = latitude != null && longitude != null
@@ -358,13 +431,16 @@ data class FinancialSummary(
     val totalIncomeThisMonthPaise: Long = 0,
     val totalRefundThisMonthPaise: Long = 0, // Clearly separated refunds
     val netSpendingPaise: Long = 0,          // Net spending = (Gross Expenses - Refunds)
+    val totalSavingsPaise: Long = 0,         // Savings = (Income - Net Spending).coerceAtLeast(0)
     val totalCashSpendingPaise: Long = 0,
     val totalOnlineSpendingPaise: Long = 0,
     val totalOwedToMePaise: Long = 0,
     val totalIOwePaise: Long = 0,
     val netReceivablesPayablesPaise: Long = 0,
     val averageDailySpendingPaise: Long = 0,
-    val pendingTransactionsCount: Int = 0
+    val pendingTransactionsCount: Int = 0,
+    val transactionCount: Int = 0,
+    val categoryTotalsPaise: Map<Long, Long> = emptyMap()
 )
 
 data class CategorySpending(
@@ -397,7 +473,11 @@ data class AnalyticsData(
     val categoryBreakdown: List<CategorySpending> = emptyList(),
     val dailySpendingTrend: List<DailySpending> = emptyList(),
     val previousPeriodSpentPaise: Long = 0,
-    val percentageChangeVsPrevious: Float = 0f
+    val percentageChangeVsPrevious: Float = 0f,
+    val transactionCount: Int = 0,
+    val averageTransactionPaise: Long = 0L,
+    val highestTransactionPaise: Long = 0L,
+    val tagBreakdown: List<TagSpending> = emptyList()
 )
 
 // Dynamic input ranking model

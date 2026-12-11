@@ -1033,4 +1033,172 @@ class DatabaseMigrationTest {
 
         db.close()
     }
+
+    @Test
+    fun testMigration16To18_PreservesExistingRecordsAndAddsIngestionKeysAndUpiColumns() {
+        val context = RuntimeEnvironment.getApplication()
+        val tempDbFile = File.createTempFile("test_migration_16_18", ".db")
+        tempDbFile.deleteOnExit()
+
+        val helper = FrameworkSQLiteOpenHelperFactory().create(
+            androidx.sqlite.db.SupportSQLiteOpenHelper.Configuration.builder(context)
+                .name(tempDbFile.absolutePath)
+                .callback(object : androidx.sqlite.db.SupportSQLiteOpenHelper.Callback(16) {
+                    override fun onCreate(db: SupportSQLiteDatabase) {
+                        createV1Schema(db)
+                        insertTestData(db)
+                        RupeeFlowDatabase.MIGRATION_1_16.migrate(db)
+                    }
+                    override fun onUpgrade(db: SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) {}
+                })
+                .build()
+        )
+
+        val db = helper.writableDatabase
+        db.execSQL("PRAGMA foreign_keys = ON;")
+
+        // Verify v16 data present before upgrade
+        val preCursor = db.query("SELECT title, amountPaise FROM transactions WHERE id = 1")
+        assertTrue(preCursor.moveToFirst())
+        assertEquals("Dinner", preCursor.getString(0))
+        assertEquals(120000L, preCursor.getLong(1))
+        preCursor.close()
+
+        // Apply v16 -> v17 -> v18 -> v19 migrations non-destructively
+        RupeeFlowDatabase.MIGRATION_16_17.migrate(db)
+        RupeeFlowDatabase.MIGRATION_17_18.migrate(db)
+        RupeeFlowDatabase.MIGRATION_18_19.migrate(db)
+
+        verifyMigratedData(db)
+
+        // Verify v19 detectedTitle column on pending_transactions accepts NULL & preserves values
+        db.execSQL("""
+            INSERT INTO pending_transactions (detectedAmountPaise, detectedType, detectedMerchant, detectedTitle, rawContent, timestamp, status, source)
+            VALUES (25000, 'EXPENSE', 'Swiggy V19', 'Swiggy V19', 'HDFC UPI Rs 250', 1796500000000, 'PENDING', 'EMAIL')
+        """.trimIndent())
+        val pendingTitleCursor = db.query("SELECT detectedTitle FROM pending_transactions WHERE detectedMerchant = 'Swiggy V19'")
+        assertTrue(pendingTitleCursor.moveToFirst())
+        assertEquals("Swiggy V19", pendingTitleCursor.getString(0))
+        pendingTitleCursor.close()
+
+        // Verify transaction_ingestion_keys table created in v17
+        db.execSQL("INSERT INTO transaction_ingestion_keys (`key`, `createdAt`) VALUES ('REF:123456789012', 1796500000000)")
+        val keyCursor = db.query("SELECT COUNT(*) FROM transaction_ingestion_keys")
+        assertTrue(keyCursor.moveToFirst())
+        assertEquals(1, keyCursor.getInt(0))
+        keyCursor.close()
+
+        // Verify new v18 columns on transactions preserve defaults for legacy rows
+        val upiCursor = db.query(
+            "SELECT internalTransactionId, reconciliationSource, reconciledAt, bankConfirmationArrived, upiFailureReason FROM transactions WHERE id = 1"
+        )
+        assertTrue(upiCursor.moveToFirst())
+        assertTrue(upiCursor.isNull(0))
+        assertTrue(upiCursor.isNull(1))
+        assertTrue(upiCursor.isNull(2))
+        assertEquals(0, upiCursor.getInt(3))
+        assertTrue(upiCursor.isNull(4))
+        upiCursor.close()
+
+        // Verify new v18 indexes exist
+        val indexCursor = db.query("PRAGMA index_list(`transactions`)")
+        val indexNames = mutableSetOf<String>()
+        while (indexCursor.moveToNext()) {
+            indexNames += indexCursor.getString(1)
+        }
+        indexCursor.close()
+        assertTrue(indexNames.contains("index_transactions_internalTransactionId"))
+        assertTrue(indexNames.contains("index_transactions_referenceNumber"))
+
+        val fkCursor = db.query("PRAGMA foreign_key_check")
+        assertEquals(0, fkCursor.count)
+        fkCursor.close()
+
+        db.close()
+    }
+
+    @Test
+    fun testMigration19To20_PreservesTransactionsAndAddsTagsAndPaymentRequests() {
+        val context = RuntimeEnvironment.getApplication()
+        val tempDbFile = File.createTempFile("test_migration_19_20", ".db")
+        tempDbFile.deleteOnExit()
+
+        val helper = FrameworkSQLiteOpenHelperFactory().create(
+            androidx.sqlite.db.SupportSQLiteOpenHelper.Configuration.builder(context)
+                .name(tempDbFile.absolutePath)
+                .callback(object : androidx.sqlite.db.SupportSQLiteOpenHelper.Callback(19) {
+                    override fun onCreate(db: SupportSQLiteDatabase) {
+                        createV1Schema(db)
+                        insertTestData(db)
+                        RupeeFlowDatabase.MIGRATION_1_16.migrate(db)
+                        RupeeFlowDatabase.MIGRATION_16_17.migrate(db)
+                        RupeeFlowDatabase.MIGRATION_17_18.migrate(db)
+                        RupeeFlowDatabase.MIGRATION_18_19.migrate(db)
+                    }
+                    override fun onUpgrade(db: SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) {}
+                })
+                .build()
+        )
+
+        val db = helper.writableDatabase
+        db.execSQL("PRAGMA foreign_keys = ON;")
+
+        // Seed ingestion key prior to v20 to ensure ingestion keys survive migration intact
+        db.execSQL("INSERT INTO transaction_ingestion_keys (`key`, `createdAt`) VALUES ('GMAIL:msg_v19_preserve', 1796500000000)")
+
+        // Apply non-destructive v19 -> v20 migration
+        RupeeFlowDatabase.MIGRATION_19_20.migrate(db)
+
+        // All legacy data intact
+        verifyMigratedData(db)
+
+        // Ingestion key preserved
+        val keyCursor = db.query("SELECT COUNT(*) FROM transaction_ingestion_keys WHERE `key` = 'GMAIL:msg_v19_preserve'")
+        assertTrue(keyCursor.moveToFirst())
+        assertEquals(1, keyCursor.getInt(0))
+        keyCursor.close()
+
+        // Default tags seeded cleanly
+        val tagsCursor = db.query("SELECT name FROM tags")
+        val tagNames = mutableSetOf<String>()
+        while (tagsCursor.moveToNext()) {
+            tagNames += tagsCursor.getString(0)
+        }
+        tagsCursor.close()
+        assertEquals(12, tagNames.size)
+        assertTrue(tagNames.contains("Hostel"))
+        assertTrue(tagNames.contains("Home"))
+        assertTrue(tagNames.contains("Food"))
+
+        // payment_requests table & transactions.tagId nullable column exist cleanly
+        val txnTagCursor = db.query("SELECT tagId FROM transactions WHERE id = 1")
+        assertTrue(txnTagCursor.moveToFirst())
+        assertTrue(txnTagCursor.isNull(0))
+        txnTagCursor.close()
+
+        db.execSQL("""
+            INSERT INTO payment_requests (requestId, receiverName, receiverUpiId, amountPaise, title, description, paymentUrl, status, verificationStatus, createdAt, expiresAt, updatedAt)
+            VALUES ('rf_test_123456789012', 'Naman', 'naman@okaxis', 50000, 'Hostel', 'Rent', 'https://rupeeflow-pay.web.app/pay?rid=rf_test_123456789012', 'INITIATED', 'PENDING', 1796500000000, 1796586400000, 1796500000000)
+        """.trimIndent())
+        val reqCursor = db.query("SELECT COUNT(*) FROM payment_requests")
+        assertTrue(reqCursor.moveToFirst())
+        assertEquals(1, reqCursor.getInt(0))
+        reqCursor.close()
+
+        val indexCursor = db.query("PRAGMA index_list(`transactions`)")
+        val indexNames = mutableSetOf<String>()
+        while (indexCursor.moveToNext()) {
+            indexNames += indexCursor.getString(1)
+        }
+        indexCursor.close()
+        assertTrue(indexNames.contains("index_transactions_tagId"))
+        assertTrue(indexNames.contains("index_transactions_transactionType"))
+        assertTrue(indexNames.contains("index_transactions_source"))
+
+        val fkCursor = db.query("PRAGMA foreign_key_check")
+        assertEquals(0, fkCursor.count)
+        fkCursor.close()
+
+        db.close()
+    }
 }

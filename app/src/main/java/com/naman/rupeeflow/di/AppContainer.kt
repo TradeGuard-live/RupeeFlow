@@ -25,7 +25,10 @@ interface AppContainer {
     val merchantPreferenceRepository: MerchantPreferenceRepository
     val smartTransactionMatcher: com.naman.rupeeflow.domain.matching.SmartTransactionMatcher
     val savingsGoalRepository: SavingsGoalRepository
+    val tagRepository: TagRepository
+    val paymentRequestRepository: PaymentRequestRepository
     val upiSettlementManager: com.naman.rupeeflow.upi.UpiSettlementManager
+    val upiPaymentReconciler: com.naman.rupeeflow.upi.UpiPaymentReconciler
 }
 
 class DefaultAppContainer(private val context: Context) : AppContainer {
@@ -75,7 +78,8 @@ class DefaultAppContainer(private val context: Context) : AppContainer {
             categoryDao = database.categoryDao(),
             friendDao = database.friendDao(),
             context = context,
-            merchantPreferenceRepository = merchantPreferenceRepository
+            merchantPreferenceRepository = merchantPreferenceRepository,
+            tagDao = database.tagDao()
         )
     }
 
@@ -138,11 +142,32 @@ class DefaultAppContainer(private val context: Context) : AppContainer {
         )
     }
 
+    override val tagRepository: TagRepository by lazy {
+        TagRepositoryImpl(
+            tagDao = database.tagDao(),
+            transactionDao = database.transactionDao(),
+            database = database
+        )
+    }
+
+    override val paymentRequestRepository: PaymentRequestRepository by lazy {
+        PaymentRequestRepositoryImpl(
+            dao = database.paymentRequestDao()
+        )
+    }
+
     override val upiSettlementManager: com.naman.rupeeflow.upi.UpiSettlementManager by lazy {
         com.naman.rupeeflow.upi.UpiSettlementManager(
             settlementRepository = settlementRepository,
             groupActivityRepository = groupActivityRepository,
             friendRepository = friendRepository
+        )
+    }
+
+    override val upiPaymentReconciler: com.naman.rupeeflow.upi.UpiPaymentReconciler by lazy {
+        com.naman.rupeeflow.upi.UpiPaymentReconciler(
+            transactionRepository = transactionRepository,
+            pendingTransactionRepository = pendingTransactionRepository
         )
     }
 }

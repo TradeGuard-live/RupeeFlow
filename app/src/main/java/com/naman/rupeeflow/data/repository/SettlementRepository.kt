@@ -207,7 +207,8 @@ class SettlementRepositoryImpl(
         upiTransactionRef = upiTransactionRef,
         upiResponseRaw = upiResponseRaw,
         upiPayerVpa = upiPayerVpa,
-        upiReceiverVpa = upiReceiverVpa
+        upiReceiverVpa = upiReceiverVpa,
+        tagId = tagId
     )
 
     private fun Settlement.toEntity() = SettlementEntity(
@@ -228,6 +229,7 @@ class SettlementRepositoryImpl(
         upiTransactionRef = upiTransactionRef,
         upiResponseRaw = upiResponseRaw,
         upiPayerVpa = upiPayerVpa,
-        upiReceiverVpa = upiReceiverVpa
+        upiReceiverVpa = upiReceiverVpa,
+        tagId = tagId
     )
 }

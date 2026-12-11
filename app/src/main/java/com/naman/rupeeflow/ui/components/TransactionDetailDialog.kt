@@ -33,6 +33,7 @@ import com.naman.rupeeflow.domain.util.ExpenseAllocationCalculator
 import com.naman.rupeeflow.location.LocationIntentHelper
 import com.naman.rupeeflow.location.LocationNameResolver
 import com.naman.rupeeflow.ui.theme.*
+import kotlinx.coroutines.launch
 
 @Composable
 fun TransactionDetailDialog(
@@ -47,7 +48,25 @@ fun TransactionDetailDialog(
     var showDeleteConfirm by remember { mutableStateOf(false) }
     var showRemoveLocationConfirm by remember { mutableStateOf(false) }
     var showEditLocationDialog by remember { mutableStateOf(false) }
+    var showChangeTagDialog by remember { mutableStateOf(false) }
     val context = LocalContext.current
+    val tagRepository = remember(context) {
+        (context.applicationContext as? com.naman.rupeeflow.RupeeFlowApplication)?.appContainer?.tagRepository
+    }
+    val availableTags by remember(tagRepository) {
+        tagRepository?.getAllTags() ?: kotlinx.coroutines.flow.flowOf(emptyList())
+    }.collectAsState(initial = emptyList())
+    var localTagId by remember(transaction.id, transaction.tagId, transaction.tag) {
+        mutableStateOf(transaction.tagId ?: transaction.tag?.id)
+    }
+    val resolvedTag = remember(localTagId, transaction.tag, availableTags) {
+        when {
+            localTagId == null -> null
+            transaction.tag?.id == localTagId -> transaction.tag
+            else -> availableTags.firstOrNull { it.id == localTagId }
+        }
+    }
+    val coroutineScope = rememberCoroutineScope()
 
     val category = transaction.category
     val catColor = CategoryIconHelper.parseColor(category?.colorHex)
@@ -191,6 +210,35 @@ fun TransactionDetailDialog(
                     if (transaction.hasExpenseGroup) {
                         DetailRow("Expense Group", transaction.expenseGroupName ?: "Group")
                     }
+                    // ✅ Spending Tag row with inline tag reassignment (preserves amount/date/settlement)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 4.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Spending Tag",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = AppTheme.colors.textSecondary
+                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            TagBadgePill(tag = resolvedTag)
+                            if (availableTags.isNotEmpty() || onSaveTransaction != null) {
+                                Text(
+                                    text = "Change",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = AppTheme.colors.primaryAccent,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.clickable { showChangeTagDialog = true }
+                                )
+                            }
+                        }
+                    }
                     if (transaction.hasLocation) {
                         val readableLocation = LocationNameResolver.resolveReadableLocation(
                             context = context,
@@ -200,6 +248,42 @@ fun TransactionDetailDialog(
                         )
                         DetailRow("Payment Location", readableLocation)
                     }
+                }
+
+                if (showChangeTagDialog) {
+                    AlertDialog(
+                        onDismissRequest = { showChangeTagDialog = false },
+                        title = { Text("Change Spending Tag") },
+                        text = {
+                            TagSelectorSection(
+                                tags = availableTags,
+                                selectedTagId = localTagId,
+                                onTagSelected = { newTagId ->
+                                    localTagId = newTagId
+                                    val newTag = availableTags.firstOrNull { it.id == newTagId }
+                                    if (onSaveTransaction != null) {
+                                        onSaveTransaction(
+                                            transaction.copy(
+                                                tagId = newTagId,
+                                                tag = newTag,
+                                                updatedAt = System.currentTimeMillis()
+                                            )
+                                        )
+                                    } else {
+                                        coroutineScope.launch {
+                                            tagRepository?.assignPrimaryTagToTransaction(transaction.id, newTagId)
+                                        }
+                                    }
+                                    showChangeTagDialog = false
+                                }
+                            )
+                        },
+                        confirmButton = {
+                            TextButton(onClick = { showChangeTagDialog = false }) {
+                                Text("Close")
+                            }
+                        }
+                    )
                 }
 
                 // Expense Allocation Details (When expense is spread across days)

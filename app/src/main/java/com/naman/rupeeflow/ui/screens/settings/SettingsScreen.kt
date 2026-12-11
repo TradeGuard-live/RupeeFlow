@@ -49,7 +49,8 @@ fun SettingsScreen(
     viewModel: SettingsViewModel,
     onNavigateToPending: (() -> Unit)? = null,
     onNavigateToReportGenerator: (() -> Unit)? = null,
-    onNavigateToExpenseGroups: (() -> Unit)? = null
+    onNavigateToExpenseGroups: (() -> Unit)? = null,
+    onNavigateToTagManagement: (() -> Unit)? = null
 ) {
     val state by viewModel.uiState.collectAsState()
     val context = LocalContext.current
@@ -65,6 +66,7 @@ fun SettingsScreen(
     var showLocationModeDialog by remember { mutableStateOf(false) }
     var showClearLocationsConfirmDialog by remember { mutableStateOf(false) }
     var showLocationDiagnosticsDialog by remember { mutableStateOf(false) }
+    var showSupportedBanksDialog by remember { mutableStateOf(false) }
 
     var pendingLocationModeToSet by remember { mutableStateOf<com.naman.rupeeflow.domain.model.LocationCaptureMode?>(null) }
 
@@ -247,21 +249,22 @@ fun SettingsScreen(
                 }
             }
 
-            // SMS Detection & Automation
+            // ✅ SMS, Email & Detection Reliability
             item {
-                SettingsSectionHeader("SMS & Notification Detection")
+                SettingsSectionHeader("SMS, Email & Detection Reliability")
                 RupeeFlowCard(modifier = Modifier.fillMaxWidth()) {
+                    val hasSmsPermission = ContextCompat.checkSelfPermission(
+                        context,
+                        Manifest.permission.RECEIVE_SMS
+                    ) == PackageManager.PERMISSION_GRANTED
+
                     SettingsSwitchRow(
                         title = "Auto-detect Financial SMS",
                         subtitle = "Automatically recognize debits, credits & UPI messages",
                         checked = state.smsDetectionEnabled,
                         onCheckedChange = { enable ->
                             if (enable) {
-                                val hasPermission = ContextCompat.checkSelfPermission(
-                                    context,
-                                    Manifest.permission.RECEIVE_SMS
-                                ) == PackageManager.PERMISSION_GRANTED
-                                if (hasPermission) {
+                                if (hasSmsPermission) {
                                     viewModel.setSmsDetectionEnabled(true)
                                 } else {
                                     showSmsDisclosureDialog = true
@@ -293,13 +296,169 @@ fun SettingsScreen(
 
                     HorizontalDivider(color = AppTheme.colors.divider, modifier = Modifier.padding(vertical = 12.dp))
 
+                    var gmailAccount by remember {
+                        mutableStateOf(com.naman.rupeeflow.data.email.GmailSyncScheduler.getConnectedAccount(context))
+                    }
+                    var lastSyncMs by remember {
+                        mutableStateOf(com.naman.rupeeflow.data.email.GmailSyncScheduler.getLastSyncTimestamp(context))
+                    }
+                    var lastSyncError by remember {
+                        mutableStateOf(com.naman.rupeeflow.data.email.GmailSyncScheduler.getLastSyncError(context))
+                    }
+                    var authExpired by remember {
+                        mutableStateOf(com.naman.rupeeflow.data.email.GmailSyncScheduler.isAuthExpired(context))
+                    }
+                    var lastEmailTxnMs by remember {
+                        mutableStateOf(com.naman.rupeeflow.data.email.GmailSyncScheduler.getLastEmailTxnTimestamp(context))
+                    }
+                    var lastSmsTxnMs by remember {
+                        mutableStateOf(com.naman.rupeeflow.data.email.GmailSyncScheduler.getLastSmsTxnTimestamp(context))
+                    }
+
+                    val refreshDetectionTelemetry = {
+                        gmailAccount = com.naman.rupeeflow.data.email.GmailSyncScheduler.getConnectedAccount(context)
+                        lastSyncMs = com.naman.rupeeflow.data.email.GmailSyncScheduler.getLastSyncTimestamp(context)
+                        lastSyncError = com.naman.rupeeflow.data.email.GmailSyncScheduler.getLastSyncError(context)
+                        authExpired = com.naman.rupeeflow.data.email.GmailSyncScheduler.isAuthExpired(context)
+                        lastEmailTxnMs = com.naman.rupeeflow.data.email.GmailSyncScheduler.getLastEmailTxnTimestamp(context)
+                        lastSmsTxnMs = com.naman.rupeeflow.data.email.GmailSyncScheduler.getLastSmsTxnTimestamp(context)
+                    }
+
+                    val lifecycleOwner = androidx.compose.ui.platform.LocalLifecycleOwner.current
+                    DisposableEffect(lifecycleOwner) {
+                        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+                            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                                refreshDetectionTelemetry()
+                            }
+                        }
+                        lifecycleOwner.lifecycle.addObserver(observer)
+                        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+                    }
+
                     SettingsActionRow(
-                        title = "Connect HDFC Transaction Emails",
-                        subtitle = "Gmail read-only access for HDFC transaction alerts, including payments below ₹500.",
+                        title = when {
+                            gmailAccount != null && authExpired -> "Gmail Sync Needs Reconnection"
+                            gmailAccount != null -> "Gmail Transaction Sync Connected"
+                            else -> "Connect Bank Transaction Emails"
+                        },
+                        subtitle = if (gmailAccount != null) {
+                            "Account: $gmailAccount (Read-only sync for HDFC & supported Indian bank alerts)"
+                        } else {
+                            "Gmail read-only access for HDFC & supported bank debit/credit alerts."
+                        },
                         icon = Icons.Default.Email,
                         onClick = {
                             context.startActivity(Intent(context, com.naman.rupeeflow.data.email.GmailConnectActivity::class.java))
                         }
+                    )
+
+                    if (gmailAccount != null) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            if (authExpired) {
+                                Button(
+                                    onClick = {
+                                        context.startActivity(Intent(context, com.naman.rupeeflow.data.email.GmailConnectActivity::class.java))
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                    shape = RoundedCornerShape(10.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = AmberGold, contentColor = Color.Black)
+                                ) {
+                                    Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Reconnect Gmail", style = MaterialTheme.typography.labelSmall)
+                                }
+                            } else {
+                                OutlinedButton(
+                                    onClick = {
+                                        com.naman.rupeeflow.data.email.GmailSyncScheduler.triggerImmediateSync(context)
+                                        refreshDetectionTelemetry()
+                                        Toast.makeText(context, "Syncing bank emails in background...", Toast.LENGTH_SHORT).show()
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                    shape = RoundedCornerShape(10.dp)
+                                ) {
+                                    Icon(Icons.Default.Sync, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Sync Now", style = MaterialTheme.typography.labelSmall)
+                                }
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    com.naman.rupeeflow.data.email.GmailSyncScheduler.disconnect(context)
+                                    refreshDetectionTelemetry()
+                                    Toast.makeText(context, "Gmail sync disconnected", Toast.LENGTH_SHORT).show()
+                                },
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(10.dp),
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = CoralRed)
+                            ) {
+                                Text("Disconnect", style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                    }
+
+                    HorizontalDivider(color = AppTheme.colors.divider, modifier = Modifier.padding(vertical = 12.dp))
+
+                    // ✅ Detection Health telemetry block
+                    val emailBankCount = com.naman.rupeeflow.data.email.BankEmailSupportCatalog.SUPPORT_CATALOG.count { it.emailSupported }
+                    Text(
+                        text = "Detection Status",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = AppTheme.colors.textPrimary,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    DetectionStatusLine(
+                        label = "SMS Detection",
+                        value = when {
+                            !state.smsDetectionEnabled -> "Disabled"
+                            !hasSmsPermission -> "Permission Missing"
+                            else -> "Active"
+                        }
+                    )
+                    DetectionStatusLine(
+                        label = "Email Detection",
+                        value = when {
+                            gmailAccount == null -> "Not Connected"
+                            authExpired -> "Token Expired (Reconnect)"
+                            else -> "Connected ($emailBankCount bank rules)"
+                        }
+                    )
+                    DetectionStatusLine(
+                        label = "Last SMS Transaction",
+                        value = formatTelemetryTimestamp(lastSmsTxnMs)
+                    )
+                    DetectionStatusLine(
+                        label = "Last Email Transaction",
+                        value = formatTelemetryTimestamp(lastEmailTxnMs)
+                    )
+                    DetectionStatusLine(
+                        label = "Last Gmail Sync",
+                        value = formatTelemetryTimestamp(lastSyncMs)
+                    )
+                    DetectionStatusLine(
+                        label = "Awaiting Verification",
+                        value = "${state.pendingCount} pending (${state.needsReviewCount} need manual confirmation)"
+                    )
+                    if (!lastSyncError.isNullOrBlank()) {
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = "Last Sync Error: $lastSyncError",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = CoralRed
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(8.dp))
+                    SettingsActionRow(
+                        title = "Supported Bank Alerts (SMS & Email)",
+                        subtitle = "Inspect which banks support Gmail parsing vs SMS-only detection",
+                        icon = Icons.Default.AccountBalance,
+                        onClick = { showSupportedBanksDialog = true }
                     )
 
                     if (onNavigateToPending != null) {
@@ -351,9 +510,9 @@ fun SettingsScreen(
                 }
             }
 
-            // Category Management
+            // Category & Tag Management
             item {
-                SettingsSectionHeader("Category Management")
+                SettingsSectionHeader("Categories & Spending Tags")
                 RupeeFlowCard(modifier = Modifier.fillMaxWidth()) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -372,6 +531,16 @@ fun SettingsScreen(
                         ) {
                             Icon(Icons.Default.Add, contentDescription = "Add Category", tint = AppTheme.colors.primaryAccent)
                         }
+                    }
+
+                    if (onNavigateToTagManagement != null) {
+                        HorizontalDivider(color = AppTheme.colors.divider, modifier = Modifier.padding(vertical = 12.dp))
+                        SettingsActionRow(
+                            title = "Manage Spending Tags",
+                            subtitle = "${state.tagsCount} spending tags active (Hostel, Home, Food, Custom)",
+                            icon = Icons.Default.Label,
+                            onClick = onNavigateToTagManagement
+                        )
                     }
                 }
             }
@@ -496,6 +665,10 @@ fun SettingsScreen(
                 showRestoreDialog = false
             }
         )
+    }
+
+    if (showSupportedBanksDialog) {
+        SupportedBanksCatalogDialog(onDismiss = { showSupportedBanksDialog = false })
     }
 
     // Export Encrypted Backup Dialog
@@ -1798,6 +1971,113 @@ private fun ThemePreviewCard(
                             color = AppTheme.colors.primaryAccent
                         )
                     }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DetectionStatusLine(label: String, value: String) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 2.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodySmall,
+            color = AppTheme.colors.textSecondary
+        )
+        Text(
+            text = value,
+            style = MaterialTheme.typography.bodySmall,
+            color = AppTheme.colors.textPrimary,
+            fontWeight = FontWeight.Medium
+        )
+    }
+}
+
+private fun formatTelemetryTimestamp(timestampMs: Long): String {
+    if (timestampMs <= 0L) return "Not recorded"
+    val fmt = java.text.SimpleDateFormat("dd MMM, hh:mm a", java.util.Locale.getDefault())
+    return fmt.format(java.util.Date(timestampMs))
+}
+
+@Composable
+private fun SupportedBanksCatalogDialog(onDismiss: () -> Unit) {
+    val catalog = remember { com.naman.rupeeflow.data.email.BankEmailSupportCatalog.SUPPORT_CATALOG }
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            shape = RoundedCornerShape(20.dp),
+            color = AppTheme.colors.cardBackground,
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 560.dp)
+        ) {
+            Column(modifier = Modifier.padding(16.dp)) {
+                Text(
+                    text = "Supported Bank Alerts",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = AppTheme.colors.textPrimary
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = "Email detection works only for banks that send transaction alert emails and have an email rule configured.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = AppTheme.colors.textSecondary
+                )
+                Spacer(modifier = Modifier.height(12.dp))
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    catalog.forEach { info ->
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(AppTheme.colors.surfaceSecondary)
+                                .padding(10.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = info.bankName,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = AppTheme.colors.textPrimary,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    text = if (info.emailSupported) "SMS + Email" else "SMS Only",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (info.emailSupported) EmeraldMint else AmberGold,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = info.notes,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = AppTheme.colors.textSecondary
+                            )
+                        }
+                    }
+                }
+                Spacer(modifier = Modifier.height(12.dp))
+                TextButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.align(Alignment.End)
+                ) {
+                    Text("Close")
                 }
             }
         }
