@@ -55,17 +55,27 @@ class UpiPaymentReconciler(
         categoryId: Long = 1L,
         transactionDate: Long = System.currentTimeMillis(),
         merchantCode: String? = null,
-        targetPackage: String? = null
+        targetPackage: String? = null,
+        tagIds: List<Long> = emptyList(),
+        accountSource: String? = null,
+        scannedMerchantRef: String? = null
     ): UpiInitiationResult {
         val cleanUpi = recipientUpiId.trim().lowercase(Locale.ROOT)
         require(UpiValidator.isValidUpiId(cleanUpi)) { "Please enter a valid recipient UPI ID" }
         require(amountPaise > 0L) { "Payment amount must be greater than zero" }
 
-        val cleanName = recipientName.trim().ifBlank { cleanUpi.substringBefore('@') }
-        val cleanTitle = title.trim().ifBlank { "UPI Payment to $cleanName" }
+        val cleanName = recipientName.trim().ifBlank {
+            throw IllegalArgumentException("Recipient / merchant name is required")
+        }
+        val cleanTitle = title.trim().ifBlank { cleanName }
         val cleanDescription = description.trim()
+        val cleanAccountSource = accountSource?.trim()?.ifBlank { null }
+        val cleanTagIds = tagIds.distinct()
+        val primaryTagId = cleanTagIds.firstOrNull()
         val internalId = UpiIntentBuilder.generateTransactionReference()
 
+        // ✅ Persist complete user-entered metadata (tags, account source, date, category, merchant) up-front.
+        // Local internalId keeps `RF...` prefix so bank reconciliation still requires authoritative bank confirmation.
         val pendingTxn = Transaction(
             id = 0L,
             title = cleanTitle,
@@ -74,6 +84,7 @@ class UpiPaymentReconciler(
             categoryId = categoryId.coerceAtLeast(1L),
             transactionDate = transactionDate,
             paymentMethod = PaymentMethod.UPI,
+            accountSource = cleanAccountSource,
             paidByFriendId = null,
             transactionType = TransactionType.EXPENSE,
             transactionStatus = TransactionStatus.PENDING,
@@ -87,11 +98,15 @@ class UpiPaymentReconciler(
             bankConfirmationArrived = false,
             reconciliationSource = null,
             reconciledAt = null,
-            upiFailureReason = null
+            upiFailureReason = null,
+            tagId = primaryTagId,
+            tagIds = cleanTagIds
         )
 
         val savedId = transactionRepository.saveTransaction(pendingTxn)
-        val noteForUri = cleanDescription.ifBlank { cleanTitle }
+        val noteForUri = cleanDescription.ifBlank {
+            scannedMerchantRef?.trim()?.takeIf { it.isNotBlank() }?.let { "$cleanTitle ($it)" } ?: cleanTitle
+        }
         val paymentUri = UpiIntentBuilder.buildStandardPaymentUri(
             receiverUpiId = cleanUpi,
             receiverName = cleanName,
@@ -310,7 +325,8 @@ class UpiPaymentReconciler(
             transactionStatus = TransactionStatus.ACTIVE,
             referenceNumber = confirmedUtr ?: bestCandidate.referenceNumber,
             upiReferenceNumber = confirmedUtr ?: bestCandidate.upiReferenceNumber,
-            accountSource = accountLast4 ?: bestCandidate.accountSource,
+            // ✅ Keep user-selected payment source when already provided; enrich with detected account otherwise
+            accountSource = bestCandidate.accountSource?.takeIf { it.isNotBlank() } ?: accountLast4,
             reconciliationSource = source.name,
             reconciledAt = now,
             bankConfirmationArrived = true,

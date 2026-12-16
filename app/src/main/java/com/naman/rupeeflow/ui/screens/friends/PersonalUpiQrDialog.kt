@@ -1,5 +1,6 @@
 package com.naman.rupeeflow.ui.screens.friends
 
+import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -35,7 +36,6 @@ import com.naman.rupeeflow.domain.model.*
 import com.naman.rupeeflow.domain.util.CurrencyUtils
 import com.naman.rupeeflow.ui.components.rupeeFlowTextFieldColors
 import com.naman.rupeeflow.ui.theme.*
-import kotlinx.coroutines.launch
 import com.naman.rupeeflow.upi.UpiQrCodeGenerator
 import com.naman.rupeeflow.upi.UpiSettlementManager
 import com.naman.rupeeflow.upi.UpiValidator
@@ -73,22 +73,20 @@ fun PersonalUpiQrDialog(
     }
 
     var currentRef by remember { mutableStateOf(UpiQrCodeGenerator.generateQrReference()) }
-    var linkTitleInput by remember { mutableStateOf("RupeeFlow settlement from ${friend.name}") }
-    var linkNoteInput by remember { mutableStateOf("") }
+    var isOpenAmount by remember { mutableStateOf(false) }
+    var linkNoteInput by remember { mutableStateOf("RupeeFlow settlement from ${friend.name}") }
     var showConfirmReceiveDialog by remember { mutableStateOf(false) }
     var isProcessingMark by remember { mutableStateOf(false) }
-    var isGeneratingLink by remember { mutableStateOf(false) }
-    val appContainer = (context.applicationContext as? com.naman.rupeeflow.RupeeFlowApplication)?.appContainer
-    val linkScope = rememberCoroutineScope()
+    var noUpiAppWarning by remember { mutableStateOf<String?>(null) }
 
     // Real-time automatic reconciliation state (Bug 2 fix)
     var activePendingSettlementId by remember { mutableStateOf<Long?>(null) }
     var reconciledSettlement by remember { mutableStateOf<Settlement?>(null) }
     var autoCloseJobStarted by remember { mutableStateOf(false) }
 
-    // Initiate or update pending settlement session in Room
-    LaunchedEffect(friend.id, personalUpiId, currentAmountPaise, currentRef) {
-        if (!personalUpiId.isNullOrBlank() && currentAmountPaise > 0L && upiSettlementManager != null) {
+    // Initiate or update pending settlement session in Room (only when a fixed positive amount is set)
+    LaunchedEffect(friend.id, personalUpiId, currentAmountPaise, currentRef, isOpenAmount) {
+        if (!personalUpiId.isNullOrBlank() && !isOpenAmount && currentAmountPaise > 0L && upiSettlementManager != null) {
             try {
                 val currentId = activePendingSettlementId
                 if (currentId == null) {
@@ -97,7 +95,7 @@ fun PersonalUpiQrDialog(
                         amountPaise = currentAmountPaise,
                         isPayingFriend = false, // Friend is paying Me
                         qrReference = currentRef,
-                        note = "RupeeFlow QR settlement from ${friend.name}"
+                        note = linkNoteInput.trim().ifBlank { "RupeeFlow QR settlement from ${friend.name}" }
                     )
                     activePendingSettlementId = sId
                 } else {
@@ -127,16 +125,15 @@ fun PersonalUpiQrDialog(
         }
     }
 
-    // Dynamic NPCI UPI payment request URI: exact user-entered amount in 'am' parameter
-    val qrUri = remember(personalUpiId, personalUpiName, currentAmountPaise, currentRef) {
-        if (!personalUpiId.isNullOrBlank() && currentAmountPaise > 0L) {
+    // ✅ Single-source native UPI payment URI shared identically by QR code, Copy Link, Share Link & Pay Using UPI
+    val nativePaymentUri = remember(personalUpiId, personalUpiName, currentAmountPaise, isOpenAmount, linkNoteInput) {
+        if (!personalUpiId.isNullOrBlank() && (isOpenAmount || currentAmountPaise > 0L)) {
             try {
-                UpiQrCodeGenerator.buildSettlementQrUri(
+                UpiQrCodeGenerator.buildNativePaymentLinkUri(
                     receiverUpiId = personalUpiId,
                     receiverName = personalUpiName ?: "RupeeFlow User",
-                    amountPaise = currentAmountPaise,
-                    note = "RupeeFlow settlement from ${friend.name}",
-                    transactionRef = currentRef
+                    amountPaise = if (isOpenAmount) null else currentAmountPaise,
+                    note = linkNoteInput
                 )
             } catch (_: Exception) {
                 null
@@ -146,8 +143,8 @@ fun PersonalUpiQrDialog(
         }
     }
 
-    val qrBitmap: Bitmap? = remember(qrUri) {
-        qrUri?.let { uri ->
+    val qrBitmap: Bitmap? = remember(nativePaymentUri) {
+        nativePaymentUri?.let { uri ->
             try {
                 UpiQrCodeGenerator.generateQrBitmap(uri, 512)
             } catch (_: Exception) {
@@ -302,8 +299,8 @@ fun PersonalUpiQrDialog(
                             }
                         }
                     }
-                } else if (totalOutstandingPaise <= 0L && currentAmountPaise <= 0L) {
-                    // Friend owes ₹0.00: QR generation disabled
+                } else if (totalOutstandingPaise <= 0L && currentAmountPaise <= 0L && !isOpenAmount) {
+                    // Friend owes ₹0.00: fixed-amount QR disabled unless user intentionally chooses Open Amount
                     Surface(
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(16.dp),
@@ -333,6 +330,12 @@ fun PersonalUpiQrDialog(
                                 textAlign = TextAlign.Center,
                                 color = AppTheme.colors.textSecondary
                             )
+                            OutlinedButton(
+                                onClick = { isOpenAmount = true },
+                                shape = RoundedCornerShape(12.dp)
+                            ) {
+                                Text("Create Open-Amount Request")
+                            }
                             Button(
                                 onClick = onDismiss,
                                 shape = RoundedCornerShape(12.dp),
@@ -409,31 +412,76 @@ fun PersonalUpiQrDialog(
                             }
                         }
 
-                        // Editable Settlement Amount Input (Bug 3 Fix)
+                        // Editable Settlement Amount Input & Open-Amount Toggle
                         Column(modifier = Modifier.fillMaxWidth()) {
-                            OutlinedTextField(
-                                value = amountInput,
-                                onValueChange = { input ->
-                                    amountInput = input
-                                    val parsed = CurrencyUtils.parseInputToPaise(input)
-                                    if (parsed > 0L && parsed != currentAmountPaise) {
-                                        currentRef = UpiQrCodeGenerator.generateQrReference()
-                                    }
-                                },
-                                label = { Text("Settlement Amount") },
-                                placeholder = { Text("0.00") },
-                                prefix = { Text("₹ ", fontWeight = FontWeight.Bold) },
-                                singleLine = true,
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                                isError = currentAmountPaise <= 0L,
-                                supportingText = {
-                                    if (currentAmountPaise <= 0L) {
-                                        Text("Please enter a valid amount greater than zero", color = CoralRed)
-                                    } else {
-                                        Text("QR code updates immediately with entered amount", color = AppTheme.colors.textTertiary)
-                                    }
-                                },
+                            Row(
                                 modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Amount Mode",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = AppTheme.colors.textSecondary
+                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    FilterChip(
+                                        selected = !isOpenAmount,
+                                        onClick = { isOpenAmount = false },
+                                        label = { Text("Fixed Amount") }
+                                    )
+                                    FilterChip(
+                                        selected = isOpenAmount,
+                                        onClick = { isOpenAmount = true },
+                                        label = { Text("Open Amount") }
+                                    )
+                                }
+                            }
+                            if (!isOpenAmount) {
+                                OutlinedTextField(
+                                    value = amountInput,
+                                    onValueChange = { input ->
+                                        amountInput = input
+                                        val parsed = CurrencyUtils.parseInputToPaise(input)
+                                        if (parsed > 0L && parsed != currentAmountPaise) {
+                                            currentRef = UpiQrCodeGenerator.generateQrReference()
+                                        }
+                                    },
+                                    label = { Text("Settlement Amount") },
+                                    placeholder = { Text("0.00") },
+                                    prefix = { Text("₹ ", fontWeight = FontWeight.Bold) },
+                                    singleLine = true,
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                    isError = currentAmountPaise <= 0L,
+                                    supportingText = {
+                                        if (currentAmountPaise <= 0L) {
+                                            Text("Please enter a valid amount greater than zero", color = CoralRed)
+                                        } else {
+                                            Text("QR code & UPI link update immediately", color = AppTheme.colors.textTertiary)
+                                        }
+                                    },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    colors = rupeeFlowTextFieldColors(),
+                                    shape = RoundedCornerShape(14.dp)
+                                )
+                            } else {
+                                Text(
+                                    text = "Open-amount request: the payer can enter any amount in their UPI app.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = AppTheme.colors.textSecondary,
+                                    modifier = Modifier.padding(vertical = 4.dp)
+                                )
+                            }
+
+                            OutlinedTextField(
+                                value = linkNoteInput,
+                                onValueChange = { linkNoteInput = it },
+                                label = { Text("Transaction Note / Description") },
+                                placeholder = { Text("e.g. Dinner bill split") },
+                                singleLine = true,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 8.dp),
                                 colors = rupeeFlowTextFieldColors(),
                                 shape = RoundedCornerShape(14.dp)
                             )
@@ -548,13 +596,13 @@ fun PersonalUpiQrDialog(
 
                         // Exact Settlement Amount Display
                         Text(
-                            text = CurrencyUtils.formatPaiseToRupees(currentAmountPaise),
+                            text = if (isOpenAmount) "Open Amount" else CurrencyUtils.formatPaiseToRupees(currentAmountPaise),
                             style = MaterialTheme.typography.headlineMedium,
                             fontWeight = FontWeight.Bold,
                             color = EmeraldMint
                         )
 
-                        // Request Details
+                        // Request Details & Native UPI Payment Link Card
                         Surface(
                             modifier = Modifier.fillMaxWidth(),
                             shape = RoundedCornerShape(16.dp),
@@ -567,10 +615,23 @@ fun PersonalUpiQrDialog(
                             ) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text("Receiver Name:", style = MaterialTheme.typography.bodySmall, color = AppTheme.colors.textSecondary)
+                                    Text(
+                                        text = personalUpiName?.takeIf { it.isNotBlank() } ?: "RupeeFlow User",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = AppTheme.colors.textPrimary
+                                    )
+                                }
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Text("Receiver UPI:", style = MaterialTheme.typography.bodySmall, color = AppTheme.colors.textSecondary)
+                                    Text("Receiver UPI ID:", style = MaterialTheme.typography.bodySmall, color = AppTheme.colors.textSecondary)
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(4.dp)
@@ -601,22 +662,56 @@ fun PersonalUpiQrDialog(
                                     }
                                 }
 
-                                if (!personalUpiName.isNullOrBlank()) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween
-                                    ) {
-                                        Text("Display Name:", style = MaterialTheme.typography.bodySmall, color = AppTheme.colors.textSecondary)
-                                        Text(personalUpiName, style = MaterialTheme.typography.bodyMedium, color = AppTheme.colors.textPrimary)
-                                    }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text("Amount:", style = MaterialTheme.typography.bodySmall, color = AppTheme.colors.textSecondary)
+                                    Text(
+                                        text = if (isOpenAmount) "Open Amount" else CurrencyUtils.formatPaiseToRupees(currentAmountPaise),
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = AppTheme.colors.textPrimary
+                                    )
                                 }
 
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
-                                    Text("From Friend:", style = MaterialTheme.typography.bodySmall, color = AppTheme.colors.textSecondary)
-                                    Text(friend.name, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = AppTheme.colors.textPrimary)
+                                    Text("Note:", style = MaterialTheme.typography.bodySmall, color = AppTheme.colors.textSecondary)
+                                    Text(
+                                        text = linkNoteInput.trim().ifBlank { "—" },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = AppTheme.colors.textPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.widthIn(max = 200.dp)
+                                    )
+                                }
+
+                                if (!nativePaymentUri.isNullOrBlank()) {
+                                    HorizontalDivider(color = AppTheme.colors.divider)
+                                    Text(
+                                        text = "Generated UPI Payment Link",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = AppTheme.colors.textSecondary,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = AppTheme.colors.surfaceSecondary,
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Text(
+                                            text = nativePaymentUri,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = AppTheme.colors.textPrimary,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.padding(8.dp)
+                                        )
+                                    }
                                 }
 
                                 Row(
@@ -654,7 +749,7 @@ fun PersonalUpiQrDialog(
                             }
                         }
 
-                        // Share & Save Actions
+                        // ✅ Native UPI Payment Link Actions: Share Link, Copy Link, Pay Using UPI, Share QR & Save QR
                         Column(
                             modifier = Modifier.fillMaxWidth(),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -663,21 +758,102 @@ fun PersonalUpiQrDialog(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
+                                Button(
+                                    onClick = {
+                                        val uri = nativePaymentUri ?: return@Button
+                                        val intent = UpiQrCodeGenerator.buildShareNativePaymentLinkIntent(
+                                            upiUri = uri,
+                                            receiverName = personalUpiName,
+                                            receiverUpiId = personalUpiId.orEmpty(),
+                                            amountPaise = if (isOpenAmount) null else currentAmountPaise,
+                                            note = linkNoteInput
+                                        )
+                                        context.startActivity(intent)
+                                    },
+                                    enabled = !nativePaymentUri.isNullOrBlank(),
+                                    modifier = Modifier.weight(1f),
+                                    shape = RoundedCornerShape(12.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = AppTheme.colors.primaryAccent)
+                                ) {
+                                    Icon(Icons.Default.Link, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Share Link", maxLines = 1)
+                                }
+
+                                OutlinedButton(
+                                    onClick = {
+                                        val uri = nativePaymentUri ?: return@OutlinedButton
+                                        if (UpiQrCodeGenerator.copyUpiLinkToClipboard(context, uri)) {
+                                            Toast.makeText(context, "UPI link copied to clipboard", Toast.LENGTH_SHORT).show()
+                                        } else {
+                                            Toast.makeText(context, "Unable to copy UPI link", Toast.LENGTH_SHORT).show()
+                                        }
+                                    },
+                                    enabled = !nativePaymentUri.isNullOrBlank(),
+                                    modifier = Modifier.weight(1f),
+                                    shape = RoundedCornerShape(12.dp)
+                                ) {
+                                    Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Copy Link", maxLines = 1)
+                                }
+                            }
+
+                            OutlinedButton(
+                                onClick = {
+                                    val uri = nativePaymentUri ?: return@OutlinedButton
+                                    noUpiAppWarning = null
+                                    val intent = UpiQrCodeGenerator.buildPayUsingUpiIntent(context, uri)
+                                    if (intent == null) {
+                                        noUpiAppWarning = "No compatible UPI app found on this device. You can Copy Link or Share QR instead."
+                                        Toast.makeText(context, "No compatible UPI app installed", Toast.LENGTH_SHORT).show()
+                                    } else {
+                                        try {
+                                            context.startActivity(intent)
+                                        } catch (_: ActivityNotFoundException) {
+                                            noUpiAppWarning = "Unable to open a UPI application on this device. Copy Link or Share QR instead."
+                                        } catch (_: Exception) {
+                                            noUpiAppWarning = "Could not launch UPI app. Please copy or share the UPI link."
+                                        }
+                                    }
+                                },
+                                enabled = !nativePaymentUri.isNullOrBlank(),
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, AppTheme.colors.primaryAccent)
+                            ) {
+                                Icon(Icons.Default.Payments, contentDescription = null, modifier = Modifier.size(18.dp), tint = AppTheme.colors.primaryAccent)
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Pay Using UPI", fontWeight = FontWeight.SemiBold, color = AppTheme.colors.primaryAccent)
+                            }
+
+                            if (!noUpiAppWarning.isNullOrBlank()) {
+                                Text(
+                                    text = noUpiAppWarning!!,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = CoralRed
+                                )
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
                                 OutlinedButton(
                                     onClick = {
                                         qrBitmap?.let { bmp ->
-                                            val amtStr = CurrencyUtils.formatPaiseToRupees(currentAmountPaise)
-                                            val shareText = "RupeeFlow Settlement Request: Please pay $amtStr to $personalUpiId using any UPI app (Ref: $currentRef)."
+                                            val amtStr = if (isOpenAmount) "an open amount" else CurrencyUtils.formatPaiseToRupees(currentAmountPaise)
+                                            val shareText = "RupeeFlow Settlement Request: Please pay $amtStr to $personalUpiId using any UPI app (Ref: $currentRef).\nUPI Link: ${nativePaymentUri.orEmpty()}"
                                             UpiQrCodeGenerator.shareQrCode(context, bmp, shareText, currentRef)
                                         }
                                     },
-                                    enabled = qrBitmap != null && currentAmountPaise > 0L,
+                                    enabled = qrBitmap != null && !nativePaymentUri.isNullOrBlank(),
                                     modifier = Modifier.weight(1f),
                                     shape = RoundedCornerShape(12.dp)
                                 ) {
                                     Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(18.dp))
                                     Spacer(modifier = Modifier.width(6.dp))
-                                    Text("Share QR")
+                                    Text("Share QR", maxLines = 1)
                                 }
 
                                 OutlinedButton(
@@ -691,100 +867,21 @@ fun PersonalUpiQrDialog(
                                             }
                                         }
                                     },
-                                    enabled = qrBitmap != null && currentAmountPaise > 0L,
+                                    enabled = qrBitmap != null && !nativePaymentUri.isNullOrBlank(),
                                     modifier = Modifier.weight(1f),
                                     shape = RoundedCornerShape(12.dp)
                                 ) {
                                     Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(18.dp))
                                     Spacer(modifier = Modifier.width(6.dp))
-                                    Text("Save QR")
+                                    Text("Save QR", maxLines = 1)
                                 }
                             }
 
-                            // ✅ Shareable UPI Payment Link fields + action
-                            OutlinedTextField(
-                                value = linkTitleInput,
-                                onValueChange = { linkTitleInput = it },
-                                label = { Text("Payment Title (for Link)") },
-                                singleLine = true,
-                                modifier = Modifier.fillMaxWidth(),
-                                colors = rupeeFlowTextFieldColors(),
-                                shape = RoundedCornerShape(12.dp)
+                            Text(
+                                text = "Opening a UPI app or sharing a link does not mark the payment as paid. RupeeFlow updates balances only after bank SMS/email confirmation or manual verification.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = AppTheme.colors.textSecondary
                             )
-                            OutlinedTextField(
-                                value = linkNoteInput,
-                                onValueChange = { linkNoteInput = it },
-                                label = { Text("Description / Note (Optional)") },
-                                singleLine = true,
-                                modifier = Modifier.fillMaxWidth(),
-                                colors = rupeeFlowTextFieldColors(),
-                                shape = RoundedCornerShape(12.dp)
-                            )
-
-                            OutlinedButton(
-                                onClick = {
-                                    val vpa = personalUpiId?.trim()
-                                    if (vpa.isNullOrBlank() || !UpiValidator.isValidUpiId(vpa) || currentAmountPaise <= 0L) {
-                                        Toast.makeText(context, "Enter valid UPI ID and positive amount", Toast.LENGTH_SHORT).show()
-                                        return@OutlinedButton
-                                    }
-                                    isGeneratingLink = true
-                                    kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Main).launch {
-                                        try {
-                                            val req = if (appContainer != null) {
-                                                com.naman.rupeeflow.upi.PaymentLinkManager.createAndSavePaymentRequest(
-                                                    repository = appContainer.paymentRequestRepository,
-                                                    receiverUpiId = vpa,
-                                                    receiverName = personalUpiName ?: "RupeeFlow User",
-                                                    amountPaise = currentAmountPaise,
-                                                    title = linkTitleInput.trim().ifBlank { "RupeeFlow Settlement" },
-                                                    description = linkNoteInput.trim(),
-                                                    friendId = friend.id,
-                                                    settlementId = activePendingSettlementId
-                                                )
-                                            } else {
-                                                val reqId = com.naman.rupeeflow.upi.PaymentLinkManager.generateRequestId()
-                                                val url = com.naman.rupeeflow.upi.PaymentLinkManager.buildPaymentLinkUrl(
-                                                    requestId = reqId,
-                                                    receiverUpiId = vpa,
-                                                    receiverName = personalUpiName ?: "RupeeFlow User",
-                                                    amountPaise = currentAmountPaise,
-                                                    title = linkTitleInput.trim().ifBlank { "RupeeFlow Settlement" },
-                                                    description = linkNoteInput.trim()
-                                                )
-                                                com.naman.rupeeflow.domain.model.PaymentRequest(
-                                                    requestId = reqId,
-                                                    friendId = friend.id,
-                                                    settlementId = activePendingSettlementId,
-                                                    receiverName = personalUpiName ?: "RupeeFlow User",
-                                                    receiverUpiId = vpa,
-                                                    amountPaise = currentAmountPaise,
-                                                    title = linkTitleInput.trim().ifBlank { "RupeeFlow Settlement" },
-                                                    description = linkNoteInput.trim(),
-                                                    paymentUrl = url
-                                                )
-                                            }
-                                            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                                            clipboard?.setPrimaryClip(ClipData.newPlainText("RupeeFlow Payment Link", req.paymentUrl))
-                                            context.startActivity(
-                                                com.naman.rupeeflow.upi.PaymentLinkManager.buildSharePaymentLinkIntent(req)
-                                            )
-                                        } catch (e: Exception) {
-                                            Toast.makeText(context, e.message ?: "Unable to create payment link", Toast.LENGTH_SHORT).show()
-                                        } finally {
-                                            isGeneratingLink = false
-                                        }
-                                    }
-                                },
-                                enabled = !isGeneratingLink && currentAmountPaise > 0L && !personalUpiId.isNullOrBlank(),
-                                modifier = Modifier.fillMaxWidth(),
-                                shape = RoundedCornerShape(12.dp),
-                                border = BorderStroke(1.dp, AppTheme.colors.primaryAccent)
-                            ) {
-                                Icon(Icons.Default.Link, contentDescription = null, modifier = Modifier.size(18.dp), tint = AppTheme.colors.primaryAccent)
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("Share Payment Link", fontWeight = FontWeight.SemiBold, color = AppTheme.colors.primaryAccent)
-                            }
                         }
 
                         // Regenerate QR / Edit UPI Row

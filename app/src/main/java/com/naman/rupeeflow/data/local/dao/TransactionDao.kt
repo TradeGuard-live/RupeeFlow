@@ -6,6 +6,7 @@ import com.naman.rupeeflow.data.local.entity.TransactionEntity
 import com.naman.rupeeflow.data.local.entity.TransactionItemAllocationEntity
 import com.naman.rupeeflow.data.local.entity.TransactionItemEntity
 import com.naman.rupeeflow.data.local.entity.TransactionParticipantEntity
+import com.naman.rupeeflow.data.local.entity.TransactionTagEntity
 import com.naman.rupeeflow.domain.model.TransactionStatus
 import kotlinx.coroutines.flow.Flow
 
@@ -30,7 +31,13 @@ data class TransactionWithParticipants(
         parentColumn = "id",
         entityColumn = "transactionId"
     )
-    val itemAllocations: List<TransactionItemAllocationEntity> = emptyList()
+    val itemAllocations: List<TransactionItemAllocationEntity> = emptyList(),
+    // ✅ Query-level relation loading all assigned tags per transaction without schema changes
+    @Relation(
+        parentColumn = "id",
+        entityColumn = "transactionId"
+    )
+    val tagMappings: List<TransactionTagEntity> = emptyList()
 )
 
 @Dao

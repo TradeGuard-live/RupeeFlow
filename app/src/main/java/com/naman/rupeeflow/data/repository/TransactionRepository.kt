@@ -145,7 +145,10 @@ class TransactionRepositoryImpl(
     override suspend fun saveTransaction(transaction: Transaction): Long {
         val existing = if (transaction.id > 0L) transactionDao.getTransactionById(transaction.id)?.transaction else null
         val createdAt = existing?.createdAt ?: if (transaction.createdAt > 0L) transaction.createdAt else System.currentTimeMillis()
+        val resolvedTagIds = (listOfNotNull(transaction.tagId ?: transaction.tag?.id) + transaction.tagIds + transaction.tags.map { it.id }).distinct()
+        val primaryResolvedTagId = resolvedTagIds.firstOrNull()
         val entity = transaction.toEntity().copy(
+            tagId = primaryResolvedTagId,
             createdAt = createdAt,
             updatedAt = System.currentTimeMillis()
         )
@@ -217,14 +220,15 @@ class TransactionRepositoryImpl(
         )
         if (tagDao != null) {
             tagDao.clearTransactionTags(result)
-            val resolvedTagId = transaction.tagId ?: transaction.tag?.id
-            if (resolvedTagId != null) {
+            // ✅ Save all selected tags (first is primary so existing single-tag analytics/reports work identically)
+            val now = System.currentTimeMillis()
+            resolvedTagIds.forEachIndexed { index, resolvedTagId ->
                 tagDao.upsertTransactionTag(
                     com.naman.rupeeflow.data.local.entity.TransactionTagEntity(
                         transactionId = result,
                         tagId = resolvedTagId,
-                        isPrimary = true,
-                        assignedAt = System.currentTimeMillis()
+                        isPrimary = index == 0,
+                        assignedAt = now
                     )
                 )
             }
@@ -372,17 +376,36 @@ class TransactionRepositoryImpl(
         val categoryDomain = catEntity?.let {
             Category(it.id, it.name, it.iconName, it.colorHex, it.isDefault)
         }
-        val tagEntity = transaction.tagId?.let { tagMap[it] }
-        val tagDomain = tagEntity?.let {
-            Tag(
-                id = it.id,
-                name = it.name,
-                normalizedName = it.normalizedName,
-                colorHex = it.colorHex,
-                isDefault = it.isDefault,
-                createdAt = it.createdAt,
-                updatedAt = it.updatedAt
-            )
+        val resolvedTagIds = (
+            tagMappings.sortedByDescending { it.isPrimary }.map { it.tagId } +
+                listOfNotNull(transaction.tagId)
+            ).distinct()
+        val primaryTagId = transaction.tagId ?: resolvedTagIds.firstOrNull()
+        val resolvedTags = resolvedTagIds.mapNotNull { id ->
+            tagMap[id]?.let {
+                Tag(
+                    id = it.id,
+                    name = it.name,
+                    normalizedName = it.normalizedName,
+                    colorHex = it.colorHex,
+                    isDefault = it.isDefault,
+                    createdAt = it.createdAt,
+                    updatedAt = it.updatedAt
+                )
+            }
+        }
+        val tagDomain = primaryTagId?.let { id ->
+            tagMap[id]?.let {
+                Tag(
+                    id = it.id,
+                    name = it.name,
+                    normalizedName = it.normalizedName,
+                    colorHex = it.colorHex,
+                    isDefault = it.isDefault,
+                    createdAt = it.createdAt,
+                    updatedAt = it.updatedAt
+                )
+            }
         }
 
         val payerName = transaction.paidByFriendId?.let { friendMap[it]?.name } ?: "Me"
@@ -480,8 +503,10 @@ class TransactionRepositoryImpl(
             reconciledAt = transaction.reconciledAt,
             bankConfirmationArrived = transaction.bankConfirmationArrived,
             upiFailureReason = transaction.upiFailureReason,
-            tagId = transaction.tagId,
+            tagId = primaryTagId,
             tag = tagDomain,
+            tagIds = resolvedTagIds,
+            tags = resolvedTags,
             createdAt = transaction.createdAt,
             updatedAt = transaction.updatedAt
         )

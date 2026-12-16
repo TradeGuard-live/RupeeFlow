@@ -26,8 +26,17 @@ data class ParsedUpiQr(
     val transactionNote: String? = null,
     val merchantCode: String? = null,
     val transactionRef: String? = null,
-    val currency: String = "INR"
+    val currency: String = "INR",
+    // ✅ Tracks whether QR explicitly provided `pn`; missing names are left blank for user entry
+    val hasExplicitMerchantName: Boolean = recipientName.isNotBlank(),
+    val transactionIdParam: String? = null,
+    val isDynamicQr: Boolean = amountPaise != null || !transactionRef.isNullOrBlank() || !transactionIdParam.isNullOrBlank()
 )
+
+sealed interface UpiQrParseOutcome {
+    data class Success(val parsed: ParsedUpiQr) : UpiQrParseOutcome
+    data class Failure(val reason: String) : UpiQrParseOutcome
+}
 
 /**
  * Parses NPCI / BHIM / GPay / PhonePe / Paytm / BharatQR UPI payloads (`upi://pay?...`)
@@ -38,7 +47,16 @@ object UpiQrCodeParser {
     private const val MAX_DECODE_DIMENSION = 1280
 
     fun parseUriPayload(rawPayload: String?): ParsedUpiQr? {
-        val trimmed = rawPayload?.trim()?.takeIf { it.isNotBlank() } ?: return null
+        return (parseQrWithOutcome(rawPayload) as? UpiQrParseOutcome.Success)?.parsed
+    }
+
+    /**
+     * ✅ Parses a scanned or decoded UPI QR string and returns either a validated [ParsedUpiQr]
+     * or a user-facing error reason without inventing missing merchant information.
+     */
+    fun parseQrWithOutcome(rawPayload: String?): UpiQrParseOutcome {
+        val trimmed = rawPayload?.trim()?.takeIf { it.isNotBlank() }
+            ?: return UpiQrParseOutcome.Failure("Could not read QR content. Please try scanning again.")
 
         val queryString = when {
             trimmed.startsWith("upi://pay", ignoreCase = true) -> {
@@ -47,23 +65,32 @@ object UpiQrCodeParser {
             trimmed.contains("pa=", ignoreCase = true) && !trimmed.contains("://") -> {
                 trimmed.trimStart('?')
             }
-            else -> return null
+            else -> {
+                return UpiQrParseOutcome.Failure("This QR code is not a valid UPI payment QR.")
+            }
         }
-        if (queryString.isBlank()) return null
+        if (queryString.isBlank()) {
+            return UpiQrParseOutcome.Failure("UPI QR code does not contain payment parameters.")
+        }
 
         val params = parseQueryParams(queryString)
-        val rawPa = params["pa"]?.trim()?.lowercase(Locale.ROOT) ?: return null
-        if (!UpiValidator.isValidUpiId(rawPa)) return null
+        val rawPa = params["pa"]?.trim()?.lowercase(Locale.ROOT)
+            ?: return UpiQrParseOutcome.Failure("Merchant UPI ID is missing from this QR code.")
+        if (!UpiValidator.isValidUpiId(rawPa)) {
+            return UpiQrParseOutcome.Failure("Merchant UPI ID in QR is invalid: $rawPa")
+        }
 
         val rawCurrency = params["cu"]?.trim()?.uppercase(Locale.ROOT)?.takeIf { it.isNotBlank() } ?: "INR"
-        if (rawCurrency != "INR") return null
+        if (rawCurrency != "INR") {
+            return UpiQrParseOutcome.Failure("Only INR UPI payments are supported (found $rawCurrency).")
+        }
 
-        val rawPn = params["pn"]
+        // ✅ Never invent a merchant name from the UPI ID; keep blank when `pn` is omitted.
+        val explicitPn = params["pn"]
             ?.replace(Regex("""\s+"""), " ")
             ?.trim()
             ?.take(50)
             ?.takeIf { it.isNotBlank() }
-            ?: rawPa.substringBefore('@')
 
         val rawAm = params["am"]?.trim()?.takeIf { it.isNotBlank() }
         val amountPaise = rawAm?.let { amtStr ->
@@ -93,16 +120,26 @@ object UpiQrCodeParser {
             ?.take(35)
             ?.takeIf { it.isNotBlank() }
 
-        return ParsedUpiQr(
-            rawPayload = trimmed,
-            recipientUpiId = rawPa,
-            recipientName = rawPn,
-            amountPaise = amountPaise,
-            formattedAmount = formattedAmount,
-            transactionNote = note,
-            merchantCode = mc,
-            transactionRef = tr,
-            currency = rawCurrency
+        val tid = params["tid"]
+            ?.trim()
+            ?.take(35)
+            ?.takeIf { it.isNotBlank() }
+
+        return UpiQrParseOutcome.Success(
+            ParsedUpiQr(
+                rawPayload = trimmed,
+                recipientUpiId = rawPa,
+                recipientName = explicitPn.orEmpty(),
+                amountPaise = amountPaise,
+                formattedAmount = formattedAmount,
+                transactionNote = note,
+                merchantCode = mc,
+                transactionRef = tr,
+                currency = rawCurrency,
+                hasExplicitMerchantName = explicitPn != null,
+                transactionIdParam = tid,
+                isDynamicQr = amountPaise != null || tr != null || tid != null
+            )
         )
     }
 

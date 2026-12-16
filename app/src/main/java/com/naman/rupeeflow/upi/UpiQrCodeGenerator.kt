@@ -1,8 +1,12 @@
 package com.naman.rupeeflow.upi
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.pm.ResolveInfo
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.net.Uri
@@ -16,16 +20,162 @@ import com.google.zxing.qrcode.QRCodeWriter
 import com.google.zxing.qrcode.decoder.ErrorCorrectionLevel
 import java.io.File
 import java.io.FileOutputStream
-import java.io.OutputStream
 import java.util.Locale
 import kotlin.random.Random
 
 /**
- * Handles local generation of standard NPCI UPI payment request URIs and QR code bitmaps.
+ * Handles local generation of standard NPCI UPI payment request URIs, native payment links,
+ * sharing/launch intents, and QR code bitmaps.
  *
- * All processing is performed strictly on-device without network transmission of financial details.
+ * All processing is performed strictly on-device without hosting, backend, or network transmission.
  */
 object UpiQrCodeGenerator {
+
+    /**
+     * ✅ Shared on-device native UPI payment link builder.
+     *
+     * Format:
+     * `upi://pay?pa=receiver@upi&pn=ReceiverName&am=500.00&cu=INR&tn=PaymentDescription`
+     *
+     * Pass [amountPaise] = `null` for an intentional open-amount request (`am` omitted).
+     * Non-null [amountPaise] must be strictly positive (> 0L).
+     */
+    fun buildNativePaymentLinkUri(
+        receiverUpiId: String,
+        receiverName: String?,
+        amountPaise: Long? = null,
+        note: String? = null
+    ): String {
+        val cleanUpi = receiverUpiId.trim().lowercase(Locale.ROOT)
+        require(
+            !cleanUpi.contains('?') &&
+                !cleanUpi.contains('&') &&
+                !cleanUpi.contains('=') &&
+                !cleanUpi.contains('#') &&
+                !cleanUpi.contains('\r') &&
+                !cleanUpi.contains('\n')
+        ) { "Unsafe characters in receiver UPI ID" }
+        require(UpiValidator.isValidUpiId(cleanUpi)) { "Invalid receiver UPI ID: $receiverUpiId" }
+        if (amountPaise != null) {
+            require(amountPaise > 0L) { "Amount must be greater than zero" }
+        }
+
+        val cleanPn = receiverName.orEmpty()
+            .trim()
+            .replace(Regex("""[\r\n\t]+"""), " ")
+            .replace(Regex("""\s+"""), " ")
+            .trim()
+            .take(50)
+            .ifBlank { "RupeeFlow User" }
+
+        val cleanTn = note.orEmpty()
+            .trim()
+            .replace(Regex("""[\r\n\t]+"""), " ")
+            .replace(Regex("""\s+"""), " ")
+            .trim()
+            .take(80)
+
+        val params = LinkedHashMap<String, String>()
+        params["pa"] = cleanUpi
+        params["pn"] = Uri.encode(cleanPn)
+        if (amountPaise != null) {
+            // Exact integer arithmetic prevents floating-point rounding drift
+            params["am"] = "%d.%02d".format(Locale.US, amountPaise / 100L, amountPaise % 100L)
+        }
+        params["cu"] = "INR"
+        if (cleanTn.isNotBlank()) {
+            params["tn"] = Uri.encode(cleanTn)
+        }
+
+        return params.entries.joinToString(
+            prefix = "upi://pay?",
+            separator = "&"
+        ) { (k, v) -> "$k=$v" }
+    }
+
+    /**
+     * Copies the complete native `upi://pay?...` URI to Android clipboard.
+     */
+    fun copyUpiLinkToClipboard(context: Context, upiUri: String): Boolean {
+        return try {
+            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                ?: return false
+            clipboard.setPrimaryClip(ClipData.newPlainText("UPI Payment Link", upiUri))
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    /**
+     * Builds an Android native sharing sheet intent (`ACTION_SEND`) for the native `upi://pay?...` link.
+     */
+    fun buildShareNativePaymentLinkIntent(
+        upiUri: String,
+        receiverName: String?,
+        receiverUpiId: String,
+        amountPaise: Long?,
+        note: String?
+    ): Intent {
+        val amountDisplay = if (amountPaise != null && amountPaise > 0L) {
+            "₹%d.%02d".format(Locale.US, amountPaise / 100L, amountPaise % 100L)
+        } else {
+            "Open Amount"
+        }
+        val recipientDisplay = receiverName?.trim()?.takeIf { it.isNotBlank() } ?: receiverUpiId
+        val cleanNote = note?.trim()?.takeIf { it.isNotBlank() }
+        val message = buildString {
+            append("UPI Payment Request: ").append(amountDisplay)
+            append("\nPay to: ").append(recipientDisplay).append(" (").append(receiverUpiId.trim()).append(")")
+            if (cleanNote != null) {
+                append("\nNote: ").append(cleanNote)
+            }
+            append("\n\nTap link or open in any UPI app:\n")
+            append(upiUri)
+        }
+        val sendIntent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_SUBJECT, "UPI Payment Request: $amountDisplay")
+            putExtra(Intent.EXTRA_TEXT, message)
+        }
+        return Intent.createChooser(sendIntent, "Share UPI Payment Link").apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+    }
+
+    /**
+     * Resolves installed UPI payment handlers capable of opening a native `upi://pay?...` URI.
+     */
+    fun resolveUpiHandlers(context: Context, upiUri: String): List<ResolveInfo> {
+        return try {
+            val pm = context.packageManager
+            val viewIntent = Intent(Intent.ACTION_VIEW, Uri.parse(upiUri))
+            val resolved = pm.queryIntentActivities(viewIntent, PackageManager.MATCH_DEFAULT_ONLY)
+                .ifEmpty { pm.queryIntentActivities(viewIntent, 0) }
+            resolved.filter { info ->
+                val pkg = info.activityInfo?.packageName
+                pkg != null && pkg != context.packageName
+            }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    /**
+     * Builds a native `ACTION_VIEW` chooser intent to launch an installed UPI app for [upiUri],
+     * or returns `null` when no compatible UPI application is installed.
+     */
+    fun buildPayUsingUpiIntent(context: Context, upiUri: String): Intent? {
+        if (!upiUri.startsWith("upi://pay?")) return null
+        val handlers = resolveUpiHandlers(context, upiUri)
+        val hasInstalledFallback = handlers.isNotEmpty() || UpiIntentBuilder.isAnyUpiAppInstalled(context)
+        if (!hasInstalledFallback) return null
+
+        val viewIntent = Intent(Intent.ACTION_VIEW, Uri.parse(upiUri))
+        return Intent.createChooser(viewIntent, "Pay Using UPI").apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+    }
 
     /**
      * Constructs the standard NPCI UPI payment request URI string for personal settlements.

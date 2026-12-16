@@ -19,6 +19,7 @@ interface TagRepository {
     suspend fun updateTag(tagId: Long, newName: String, newColorHex: String): Tag
     suspend fun deleteTag(tagId: Long)
     suspend fun assignPrimaryTagToTransaction(transactionId: Long, tagId: Long?)
+    suspend fun assignTagsToTransaction(transactionId: Long, tagIds: List<Long>)
     suspend fun ensureDefaultTags()
 }
 
@@ -95,16 +96,23 @@ class TagRepositoryImpl(
     }
 
     override suspend fun assignPrimaryTagToTransaction(transactionId: Long, tagId: Long?) {
+        assignTagsToTransaction(transactionId, listOfNotNull(tagId))
+    }
+
+    // ✅ Persists primary + secondary tags atomically via transactions.tagId + transaction_tags
+    override suspend fun assignTagsToTransaction(transactionId: Long, tagIds: List<Long>) {
+        val cleanIds = tagIds.distinct()
+        val primaryTagId = cleanIds.firstOrNull()
         val now = System.currentTimeMillis()
         val block: suspend () -> Unit = {
-            transactionDao.updateTransactionTag(transactionId, tagId, now)
+            transactionDao.updateTransactionTag(transactionId, primaryTagId, now)
             tagDao.clearTransactionTags(transactionId)
-            if (tagId != null) {
+            cleanIds.forEachIndexed { index, tagId ->
                 tagDao.upsertTransactionTag(
                     TransactionTagEntity(
                         transactionId = transactionId,
                         tagId = tagId,
-                        isPrimary = true,
+                        isPrimary = index == 0,
                         assignedAt = now
                     )
                 )
