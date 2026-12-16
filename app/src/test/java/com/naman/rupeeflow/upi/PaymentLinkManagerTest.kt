@@ -170,7 +170,7 @@ class PaymentLinkManagerTest {
         )
         assertEquals(SettlementPaymentStatus.CREATED, repository.getByRequestId(req.requestId)!!.status)
 
-        // Corroborated bank credit mentioning VPA/counterparty + UTR reconciles payment request to SUCCESS + AUTOMATIC_VERIFIED
+        // The receiver's own VPA is not evidence identifying the payer. Keep this credit for review.
         val outcome = coordinator.ingestDetectedTransaction(
             pending = PendingTransactionEntity(
                 detectedAmountPaise = 35000L,
@@ -188,8 +188,8 @@ class PaymentLinkManagerTest {
         )
         assertNotNull(outcome)
         val afterBank = repository.getByRequestId(req.requestId)!!
-        assertEquals(SettlementPaymentStatus.SUCCESS, afterBank.status)
-        assertEquals(SettlementVerificationStatus.AUTOMATIC_VERIFIED, afterBank.verificationStatus)
-        assertEquals("887766554433", afterBank.matchedUtr)
+        assertEquals(SettlementPaymentStatus.CREATED, afterBank.status)
+        assertEquals(SettlementVerificationStatus.PENDING, afterBank.verificationStatus)
+        assertNull(afterBank.matchedUtr)
     }
 }

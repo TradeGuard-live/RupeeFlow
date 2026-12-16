@@ -23,7 +23,7 @@ data class ParsedPaymentLink(
     val rawUrl: String
 ) {
     fun isExpired(nowMillis: Long = System.currentTimeMillis()): Boolean {
-        return expiresAtMillis != null && nowMillis > expiresAtMillis
+        return expiresAtMillis != null && nowMillis >= expiresAtMillis
     }
 }
 
@@ -79,7 +79,12 @@ object PaymentLinkManager {
         val formattedAmount = "%d.%02d".format(Locale.US, amountPaise / 100L, amountPaise % 100L)
 
         val cleanBase = baseUrl.trim().trimEnd('/')
-        require(cleanBase.startsWith("https://")) { "Payment link base URL must use HTTPS" }
+        val base = runCatching { java.net.URI(cleanBase) }.getOrNull()
+        require(base != null && base.scheme == "https" && !base.host.isNullOrBlank() &&
+            base.userInfo == null && base.port == -1 && base.query == null && base.fragment == null) {
+            "Payment link base URL must be an HTTPS origin and path without credentials, port, query or fragment"
+        }
+        require(expiresAtMillis > 0L) { "Invalid payment link expiry" }
 
         val params = LinkedHashMap<String, String>()
         params["rid"] = Uri.encode(requestId)
@@ -99,28 +104,23 @@ object PaymentLinkManager {
     }
 
     fun parsePaymentLink(uri: Uri?, configuredBaseUrl: String = getConfiguredBaseUrl()): ParsedPaymentLink? {
-        if (uri == null) return null
-        val scheme = uri.scheme?.lowercase(Locale.ROOT) ?: return null
-        val host = uri.host?.lowercase(Locale.ROOT) ?: return null
-        val path = uri.path ?: ""
-
-        val expectedHost = try {
-            Uri.parse(configuredBaseUrl).host?.lowercase(Locale.ROOT)
-        } catch (_: Exception) {
-            null
-        }
-        val expectedPath = try {
-            Uri.parse(configuredBaseUrl).path?.trimEnd('/')?.lowercase(Locale.ROOT).orEmpty()
-        } catch (_: Exception) {
-            "/pay"
-        }
-
-        val isSupportedHttps = scheme == "https" &&
-            expectedHost != null &&
-            host == expectedHost &&
-            path.trimEnd('/').lowercase(Locale.ROOT).startsWith(expectedPath.ifBlank { "/pay" })
-        val isSupportedCustomScheme = scheme == "rupeeflow" && host == "pay"
+        if (uri == null || uri.toString().length > 4096) return null
+        val strictUri = runCatching { java.net.URI(uri.toString()) }.getOrNull() ?: return null
+        if (strictUri.isOpaque || strictUri.rawUserInfo != null || strictUri.port != -1 || strictUri.fragment != null) return null
+        val scheme = strictUri.scheme?.lowercase(Locale.ROOT) ?: return null
+        val host = strictUri.host?.lowercase(Locale.ROOT) ?: return null
+        val expected = runCatching { java.net.URI(configuredBaseUrl) }.getOrNull() ?: return null
+        val expectedPath = expected.path.orEmpty().trimEnd('/').ifBlank { "/pay" }
+        val isSupportedHttps = scheme == "https" && expected.scheme == "https" &&
+            host == expected.host?.lowercase(Locale.ROOT) && strictUri.path.orEmpty().trimEnd('/') == expectedPath
+        val isSupportedCustomScheme = scheme == "rupeeflow" && host == "pay" && strictUri.path.orEmpty() in setOf("", "/")
         if (!isSupportedHttps && !isSupportedCustomScheme) return null
+        val allowedKeys = setOf("rid", "pa", "pn", "am", "cu", "tn", "title", "desc", "exp")
+        if (strictUri.rawQuery.orEmpty().split('&').any { it.substringBefore('=') !in allowedKeys }) return null
+        if (uri.queryParameterNames.any { key -> key !in allowedKeys || uri.getQueryParameters(key).size != 1 }) return null
+        if (uri.queryParameterNames.any { key -> uri.getQueryParameter(key).orEmpty().any {
+                it.isISOControl() || it in '\u202A'..'\u202E' || it in '\u2066'..'\u2069'
+            } }) return null
 
         val requestId = uri.getQueryParameter("rid")?.trim()
         if (!isValidRequestId(requestId)) return null
@@ -132,6 +132,7 @@ object PaymentLinkManager {
         if (currency != "INR") return null
 
         val amRaw = uri.getQueryParameter("am")?.trim() ?: return null
+        if (!Regex("[0-9]{1,17}(\\.[0-9]{1,2})?").matches(amRaw)) return null
         val amountPaise = CurrencyUtils.parseInputToPaiseOrNull(amRaw) ?: return null
         if (amountPaise <= 0L) return null
 
@@ -142,7 +143,10 @@ object PaymentLinkManager {
             ?: "UPI Payment Request"
         val desc = uri.getQueryParameter("desc")?.trim()?.takeIf { it.isNotBlank() }
             ?: note
-        val exp = uri.getQueryParameter("exp")?.trim()?.toLongOrNull()
+        if (receiverName.length > 50 || title.length > 80 || desc.length > 160 || note.length > 160) return null
+        val expRaw = uri.getQueryParameter("exp")
+        val exp = expRaw?.toLongOrNull()
+        if (expRaw != null && (exp == null || exp <= 0L)) return null
 
         return ParsedPaymentLink(
             requestId = requestId!!,

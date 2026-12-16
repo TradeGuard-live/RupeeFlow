@@ -321,7 +321,7 @@ class BackupSerializationTest {
         // 3. Export
         val exportedJson = backupRepo.exportToJson()
         val jsonObj = JSONObject(exportedJson)
-        assertEquals(5, jsonObj.getInt("version"))
+        assertEquals(BackupRestoreRepository.CURRENT_BACKUP_VERSION, jsonObj.getInt("version"))
         assertTrue(jsonObj.has("pending_transactions"))
 
         // 4. Reset & Restore

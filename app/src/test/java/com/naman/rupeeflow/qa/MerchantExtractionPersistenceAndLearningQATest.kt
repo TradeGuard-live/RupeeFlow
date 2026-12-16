@@ -446,7 +446,7 @@ class MerchantExtractionPersistenceAndLearningQATest {
         // 12c. Test legacy backup JSON restore (without new columns)
         val legacyJson = JSONObject().apply {
             put("appName", "RupeeFlow")
-            put("version", 11)
+            put("version", 5) // Backup format version, not the Room schema version.
             put("timestamp", System.currentTimeMillis())
             put("categories", JSONArray())
             put("friends", JSONArray())

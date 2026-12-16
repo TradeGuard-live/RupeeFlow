@@ -53,7 +53,7 @@ class BackupRestoreRepository(
 ) {
 
     companion object {
-        const val CURRENT_BACKUP_VERSION = 5
+        const val CURRENT_BACKUP_VERSION = 6
         const val BACKUP_APP_NAME = "RupeeFlow"
         const val MAX_BACKUP_FILE_BYTES = 50 * 1024 * 1024 // 50MB protection limit
         const val MIN_PASSWORD_LENGTH = 12
@@ -113,356 +113,38 @@ class BackupRestoreRepository(
      * and portable image binary payloads.
      */
     suspend fun exportToJson(): String = withContext(Dispatchers.IO) {
-        val root = JSONObject()
+        val images = JSONObject()
+        var attachmentBytes = 0L
+        fun embedImage(path: String?): String? {
+            if (path.isNullOrBlank() || context == null) return null
+            val file = File(path).canonicalFile
+            if (!file.isFile || file.length() == 0L) return null
+            val allowed = listOf("receipts", "profiles", "groups", "trips", "savings")
+                .any { AttachmentFilenameValidator.isContainedWithin(file, File(context.filesDir, it)) }
+            require(allowed) { "Attachment is outside app attachment storage" }
+            if (!file.isFile || file.length() == 0L) return null
+            require(file.length() <= MAX_IMAGE_FILE_BYTES) { "Attachment exceeds backup limit" }
+            require(AttachmentFilenameValidator.isValidFilename(file.name)) { "Invalid attachment filename" }
+            if (!images.has(file.name)) {
+                val bytes = file.inputStream().use { it.readBytes() }
+                attachmentBytes += bytes.size
+                require(attachmentBytes <= MAX_BACKUP_FILE_BYTES / 2) { "Attachments exceed portable backup limit" }
+                images.put(file.name, Base64.getEncoder().encodeToString(bytes))
+            }
+            return file.name
+        }
+        val root = database.withTransaction {
+            DatabaseBackupCodec.export(database.openHelper.writableDatabase, ::embedImage)
+        }
         root.put("version", CURRENT_BACKUP_VERSION)
         root.put("appName", BACKUP_APP_NAME)
         root.put("exportTimestamp", System.currentTimeMillis())
-
-        val imagesMap = mutableMapOf<String, String>() // portableKey -> base64Data
-
-        fun embedImage(absolutePath: String?): String? {
-            if (absolutePath.isNullOrBlank()) return null
-            val file = File(absolutePath)
-            if (!file.exists() || !file.isFile || file.length() == 0L) return null
-            val portableKey = file.name
-            if (!imagesMap.containsKey(portableKey)) {
-                try {
-                    val bytes = file.readBytes()
-                    val b64 = Base64.getEncoder().encodeToString(bytes)
-                    imagesMap[portableKey] = b64
-                } catch (_: Exception) {
-                    return null
-                }
-            }
-            return portableKey
+        root.put("images", images)
+        val json = root.toString(2)
+        require(json.toByteArray(Charsets.UTF_8).size <= MAX_BACKUP_FILE_BYTES * 3 / 4) {
+            "Backup is too large to restore safely"
         }
-
-        // 1. Categories
-        val categories = categoryRepository.getAllCategoriesList()
-        val catArray = JSONArray()
-        for (c in categories) {
-            val obj = JSONObject().apply {
-                put("id", c.id)
-                put("name", c.name)
-                put("iconName", c.iconName)
-                put("colorHex", c.colorHex)
-                put("isDefault", c.isDefault)
-            }
-            catArray.put(obj)
-        }
-        root.put("categories", catArray)
-
-        // 2. Friends
-        val friends = friendRepository.getAllFriendsList()
-        val friendArray = JSONArray()
-        for (f in friends) {
-            val portableImage = embedImage(f.profileImagePath)
-            val obj = JSONObject().apply {
-                put("id", f.id)
-                put("name", f.name)
-                put("phoneNumber", f.phoneNumber ?: "")
-                put("email", f.email ?: "")
-                put("notes", f.notes ?: "")
-                put("profileImagePath", portableImage ?: "")
-                put("createdAt", f.createdAt)
-                put("isArchived", f.isArchived)
-                put("upiId", f.upiId ?: "")
-                put("upiVerifiedName", f.upiVerifiedName ?: "")
-                put("upiVerificationStatus", f.upiVerificationStatus.name)
-                if (f.upiLastUpdated != null) put("upiLastUpdated", f.upiLastUpdated)
-            }
-            friendArray.put(obj)
-        }
-        root.put("friends", friendArray)
-
-        // 3. Friend Groups
-        val groupDao = database.friendGroupDao()
-        val groups = groupDao.getAllGroupsList()
-        val groupArray = JSONArray()
-        for (g in groups) {
-            val portableImage = embedImage(g.groupImagePath)
-            val obj = JSONObject().apply {
-                put("id", g.id)
-                put("name", g.name)
-                put("iconName", g.iconName ?: "")
-                put("colorHex", g.colorHex ?: "")
-                put("groupImagePath", portableImage ?: "")
-                put("createdAt", g.createdAt)
-                put("updatedAt", g.updatedAt)
-            }
-            groupArray.put(obj)
-        }
-        root.put("friend_groups", groupArray)
-
-        // 4. Friend Group Members
-        val members = groupDao.getAllGroupMembersList()
-        val memberArray = JSONArray()
-        for (m in members) {
-            val obj = JSONObject().apply {
-                put("groupId", m.groupId)
-                put("friendId", m.friendId)
-                put("addedAt", m.addedAt)
-            }
-            memberArray.put(obj)
-        }
-        root.put("friend_group_members", memberArray)
-
-        // 5. Transactions & Participants
-        val transactions = transactionRepository.getAllTransactionsList()
-        val txnArray = JSONArray()
-        for (t in transactions) {
-            val portableBill = embedImage(t.billImagePath)
-            val obj = JSONObject().apply {
-                put("id", t.id)
-                put("title", t.title)
-                put("description", t.description)
-                put("amountPaise", t.amountPaise)
-                put("categoryId", t.categoryId)
-                put("transactionDate", t.transactionDate)
-                put("paymentMethod", t.paymentMethod.name)
-                put("accountSource", t.accountSource ?: "")
-                put("paidByFriendId", t.paidByFriendId ?: -1L)
-                put("splitMethod", t.splitMethod.name)
-                put("transactionType", t.transactionType.name)
-                put("transactionStatus", t.transactionStatus.name)
-                put("source", t.source.name)
-                put("merchantName", t.merchantName ?: "")
-                put("merchantNormalized", t.merchantNormalized ?: "")
-                put("rawMerchant", t.rawMerchant ?: "")
-                put("sourcePackage", t.sourcePackage ?: "")
-                put("referenceNumber", t.referenceNumber ?: "")
-                put("upiReferenceNumber", t.upiReferenceNumber ?: t.referenceNumber ?: "")
-                put("groupId", t.groupId ?: -1L)
-                if (t.expenseGroupId != null) put("expenseGroupId", t.expenseGroupId)
-                put("expenseGroupName", t.expenseGroupName ?: "")
-                put("billImagePath", portableBill ?: "")
-                if (t.latitude != null) put("latitude", t.latitude)
-                if (t.longitude != null) put("longitude", t.longitude)
-                if (t.accuracyMeters != null) put("accuracyMeters", t.accuracyMeters.toDouble())
-                if (t.locationCapturedAt != null) put("locationCapturedAt", t.locationCapturedAt)
-                if (t.locationSource != null) put("locationSource", t.locationSource.name)
-                if (!t.locationLabel.isNullOrBlank()) put("locationLabel", t.locationLabel)
-                if (!t.googleMapsUrl.isNullOrBlank()) put("googleMapsUrl", t.googleMapsUrl)
-                put("createdAt", t.createdAt)
-                put("isSpread", t.isSpread)
-                put("spreadDurationDays", t.spreadDurationDays)
-                if (t.spreadStartDate != null) put("spreadStartDate", t.spreadStartDate)
-                if (t.spreadEndDate != null) put("spreadEndDate", t.spreadEndDate)
-                if (!t.internalTransactionId.isNullOrBlank()) put("internalTransactionId", t.internalTransactionId)
-                if (!t.reconciliationSource.isNullOrBlank()) put("reconciliationSource", t.reconciliationSource)
-                if (t.reconciledAt != null) put("reconciledAt", t.reconciledAt)
-                put("bankConfirmationArrived", t.bankConfirmationArrived)
-                if (!t.upiFailureReason.isNullOrBlank()) put("upiFailureReason", t.upiFailureReason)
-            }
-
-            val partArray = JSONArray()
-            for (p in t.participants) {
-                val pObj = JSONObject().apply {
-                    put("id", p.id)
-                    put("friendId", p.friendId ?: -1L)
-                    put("shareAmountPaise", p.shareAmountPaise)
-                    put("percentage", p.percentage)
-                    put("splitMethod", p.splitMethod.name)
-                }
-                partArray.put(pObj)
-            }
-            obj.put("participants", partArray)
-
-            val allocArray = JSONArray()
-            for (a in t.allocations) {
-                val aObj = JSONObject().apply {
-                    put("id", a.id)
-                    put("transactionId", a.transactionId)
-                    put("allocationDate", a.allocationDate)
-                    put("amountPaise", a.amountPaise)
-                    put("createdAt", a.createdAt)
-                    put("updatedAt", a.updatedAt)
-                }
-                allocArray.put(aObj)
-            }
-            obj.put("allocations", allocArray)
-
-            txnArray.put(obj)
-        }
-        root.put("transactions", txnArray)
-
-        // 6. Settlements
-        val settlements = settlementRepository.getAllSettlementsList()
-        val setArray = JSONArray()
-        for (s in settlements) {
-            val obj = JSONObject().apply {
-                put("id", s.id)
-                put("payerId", s.payerId ?: -1L)
-                put("receiverId", s.receiverId ?: -1L)
-                put("amountPaise", s.amountPaise)
-                put("settlementDate", s.settlementDate)
-                put("paymentMethod", s.paymentMethod.name)
-                put("referenceNumber", s.referenceNumber ?: "")
-                put("notes", s.notes ?: "")
-                if (s.groupId != null) put("groupId", s.groupId)
-                if (s.proofImagePath != null) {
-                    val portableProof = embedImage(s.proofImagePath)
-                    put("proofImagePath", portableProof ?: "")
-                }
-                put("isReversed", s.isReversed)
-                put("createdAt", s.createdAt)
-                put("upiPaymentStatus", s.upiPaymentStatus.name)
-                put("upiVerificationStatus", s.upiVerificationStatus.name)
-                put("upiTransactionRef", s.upiTransactionRef ?: "")
-                put("upiResponseRaw", s.upiResponseRaw ?: "")
-                put("upiPayerVpa", s.upiPayerVpa ?: "")
-                put("upiReceiverVpa", s.upiReceiverVpa ?: "")
-            }
-            setArray.put(obj)
-        }
-        root.put("settlements", setArray)
-
-        // 7. Input Usage (Smart Dynamic Ranking)
-        val inputUsageList = database.inputUsageDao().getAllUsageList()
-        val usageArray = JSONArray()
-        for (u in inputUsageList) {
-            val obj = JSONObject().apply {
-                put("id", u.id)
-                put("fieldType", u.fieldType)
-                put("optionId", u.optionId)
-                put("usageCount", u.usageCount)
-                put("lastUsedAt", u.lastUsedAt)
-                put("preferenceScore", u.preferenceScore)
-            }
-            usageArray.put(obj)
-        }
-        root.put("input_usage", usageArray)
-
-        // 8. Pending Transactions
-        val pendingList = database.pendingTransactionDao().getAllDetectedTransactionsList()
-        val pendingArray = JSONArray()
-        for (pt in pendingList) {
-            val obj = JSONObject().apply {
-                put("id", pt.id)
-                put("detectedAmountPaise", pt.detectedAmountPaise)
-                put("detectedType", pt.detectedType.name)
-                put("detectedBank", pt.detectedBank ?: "")
-                put("detectedAccount", pt.detectedAccount ?: "")
-                put("detectedMerchant", pt.detectedMerchant ?: "")
-                put("rawMerchant", pt.rawMerchant ?: "")
-                put("merchantNormalized", pt.merchantNormalized ?: "")
-                put("detectedTitle", pt.detectedTitle ?: "")
-                put("sourcePackage", pt.sourcePackage ?: "")
-                put("referenceNumber", pt.referenceNumber ?: "")
-                put("upiReferenceNumber", pt.upiReferenceNumber ?: pt.referenceNumber ?: "")
-                put("rawContent", pt.rawContent)
-                put("timestamp", pt.timestamp)
-                put("status", pt.status.name)
-                put("source", pt.source.name)
-                if (pt.latitude != null) put("latitude", pt.latitude)
-                if (pt.longitude != null) put("longitude", pt.longitude)
-                if (pt.accuracyMeters != null) put("accuracyMeters", pt.accuracyMeters.toDouble())
-                if (pt.locationCapturedAt != null) put("locationCapturedAt", pt.locationCapturedAt)
-                if (pt.locationSource != null) put("locationSource", pt.locationSource.name)
-                if (!pt.locationLabel.isNullOrBlank()) put("locationLabel", pt.locationLabel)
-                if (!pt.googleMapsUrl.isNullOrBlank()) put("googleMapsUrl", pt.googleMapsUrl)
-            }
-            pendingArray.put(obj)
-        }
-        root.put("pending_transactions", pendingArray)
-
-        // 9. Expense Groups / Trips
-        val expenseGroups = database.expenseGroupDao().getAllExpenseGroupsList()
-        val expenseGroupArray = JSONArray()
-        for (eg in expenseGroups) {
-            val portableCover = embedImage(eg.coverImageUri)
-            val obj = JSONObject().apply {
-                put("id", eg.id)
-                put("name", eg.name)
-                put("description", eg.description ?: "")
-                put("destination", eg.destination ?: "")
-                if (eg.startDate != null) put("startDate", eg.startDate)
-                if (eg.endDate != null) put("endDate", eg.endDate)
-                put("coverImageUri", portableCover ?: "")
-                put("iconName", eg.iconName ?: "")
-                put("colorHex", eg.colorHex ?: "")
-                if (eg.linkedFriendGroupId != null) put("linkedFriendGroupId", eg.linkedFriendGroupId)
-                put("groupType", eg.groupType)
-                put("currencyCode", eg.currencyCode)
-                put("simplifyDebts", eg.simplifyDebts)
-                put("isArchived", eg.isArchived)
-                if (eg.archivedAt != null) put("archivedAt", eg.archivedAt)
-                put("createdAt", eg.createdAt)
-                put("updatedAt", eg.updatedAt)
-            }
-            expenseGroupArray.put(obj)
-        }
-        root.put("expense_groups", expenseGroupArray)
-
-        // 10. Group Activities
-        val activities = database.groupActivityDao().getAllActivitiesList()
-        val actArray = JSONArray()
-        for (a in activities) {
-            val obj = JSONObject().apply {
-                put("id", a.id)
-                put("groupId", a.groupId)
-                put("activityType", a.activityType)
-                put("actorName", a.actorName)
-                put("description", a.description)
-                if (a.amountPaise != null) put("amountPaise", a.amountPaise)
-                if (a.targetId != null) put("targetId", a.targetId)
-                put("timestamp", a.timestamp)
-            }
-            actArray.put(obj)
-        }
-        root.put("group_activities", actArray)
-
-        // 11. Savings Goals
-        val goals = database.savingsGoalDao().getAllGoalsList()
-        val goalArray = JSONArray()
-        for (g in goals) {
-            val portableImage = embedImage(g.imageUri)
-            val obj = JSONObject().apply {
-                put("id", g.id)
-                put("name", g.name)
-                put("description", g.description ?: "")
-                put("targetAmountPaise", g.targetAmountPaise)
-                if (g.targetDate != null) put("targetDate", g.targetDate)
-                put("category", g.category.name)
-                put("imageUri", portableImage ?: "")
-                put("colorHex", g.colorHex)
-                put("priority", g.priority.name)
-                put("status", g.status.name)
-                put("currentSavedPaise", g.currentSavedPaise)
-                put("createdAt", g.createdAt)
-                put("updatedAt", g.updatedAt)
-            }
-            goalArray.put(obj)
-        }
-        root.put("savings_goals", goalArray)
-
-        // 12. Savings Entries
-        val entries = database.savingsEntryDao().getAllEntriesList()
-        val entryArray = JSONArray()
-        for (e in entries) {
-            val obj = JSONObject().apply {
-                put("id", e.id)
-                put("goalId", e.goalId)
-                put("amountPaise", e.amountPaise)
-                put("entryType", e.entryType.name)
-                put("entryDate", e.entryDate)
-                put("createdAt", e.createdAt)
-                put("description", e.description)
-                put("paymentMethod", e.paymentMethod ?: "")
-                put("note", e.note ?: "")
-            }
-            entryArray.put(obj)
-        }
-        root.put("savings_entries", entryArray)
-
-        // 13. Portable Embedded Images Map
-        val imagesObj = JSONObject()
-        for ((key, b64) in imagesMap) {
-            imagesObj.put(key, b64)
-        }
-        root.put("images", imagesObj)
-
-        root.toString(2)
+        json
     }
 
     /**
@@ -613,6 +295,7 @@ class BackupRestoreRepository(
             }
 
             val version = root.optInt("version", 1)
+            require(version in 1..CURRENT_BACKUP_VERSION) { "Unsupported backup version" }
             val timestamp = root.optLong("exportTimestamp", 0L)
             val catCount = root.optJSONArray("categories")?.length() ?: 0
             val friendCount = root.optJSONArray("friends")?.length() ?: 0
@@ -653,8 +336,8 @@ class BackupRestoreRepository(
     }
 
     /**
-     * Atomically restores all database tables and image attachments inside a single Room transaction.
-     * Guaranteed: either 100% of the data restores cleanly, or the transaction rolls back with zero corruption.
+     * Stages attachments at unique private paths before committing all database records together.
+     * Failure leaves the live database unchanged; process death may leave unreferenced private files.
      */
     suspend fun restoreFromJson(jsonString: String): Boolean = withContext(Dispatchers.IO) {
         if (jsonString.length > MAX_BACKUP_FILE_BYTES) return@withContext false
@@ -663,7 +346,10 @@ class BackupRestoreRepository(
         try {
             root = JSONObject(jsonString)
             val app = root.optString("appName").takeIf { it.isNotBlank() } ?: root.optString("app")
-            if (app != BACKUP_APP_NAME) {
+            if (app != BACKUP_APP_NAME || root.optInt("version", 1) !in 1..CURRENT_BACKUP_VERSION) {
+                return@withContext false
+            }
+            if (root.optInt("version", 1) >= 6 && root.optString("format") != DatabaseBackupCodec.FORMAT) {
                 return@withContext false
             }
         } catch (_: Exception) {
@@ -677,6 +363,8 @@ class BackupRestoreRepository(
             }
         } else null
 
+        var committed = false
+        val createdFiles = mutableListOf<File>()
         val stagedImageMap = mutableMapOf<String, File>() // key -> stagedFile
         val targetDestinationMap = mutableMapOf<String, File>() // key -> finalDestFile
         val restoredImagePaths = mutableMapOf<String, String>() // key -> finalAbsolutePath
@@ -721,7 +409,9 @@ class BackupRestoreRepository(
                         continue
                     }
 
-                    val destFile = File(destDir, key).canonicalFile
+                    val prefix = when (subDirName) { "receipts" -> "bill"; "groups" -> "group"; else -> "profile" }
+                    val extension = key.substringAfterLast('.', "bin")
+                    val destFile = File(destDir, "${prefix}_restored_${java.util.UUID.randomUUID()}.$extension").canonicalFile
                     // Verify file canonical path remains strictly inside destDir and is not a symlink
                     if (!AttachmentFilenameValidator.isContainedWithin(destFile, destDir)) {
                         continue
@@ -729,7 +419,7 @@ class BackupRestoreRepository(
 
                     // Write into temporary staging directory first
                     val stagedFile = File(stagingDir, "${System.currentTimeMillis()}_$key")
-                    FileOutputStream(stagedFile).use { it.write(bytes) }
+                    FileOutputStream(stagedFile).use { it.write(bytes); it.fd.sync() }
 
                     stagedImageMap[key] = stagedFile
                     targetDestinationMap[key] = destFile
@@ -739,11 +429,28 @@ class BackupRestoreRepository(
 
             fun resolveImagePath(portableKeyOrPath: String?): String? {
                 if (portableKeyOrPath.isNullOrBlank()) return null
-                return restoredImagePaths[portableKeyOrPath] ?: portableKeyOrPath
+                val restored = restoredImagePaths[portableKeyOrPath] ?: restoredImagePaths[File(portableKeyOrPath).name]
+                require(restored != null || root.optString("format") != DatabaseBackupCodec.FORMAT) {
+                    "Backup attachment is missing or corrupted"
+                }
+                return restored
             }
 
-            // ATOMIC DATABASE RESTORE TRANSACTION
-            database.withTransaction {
+            // Finalize new, uniquely named files before publishing their database references.
+            // Existing attachments are never overwritten. A process death can leave an orphan
+            // private file, but cannot make a committed row reference an unfinished attachment.
+            for ((key, stagedFile) in stagedImageMap) {
+                val finalFile = targetDestinationMap.getValue(key)
+                require(finalFile.parentFile!!.isDirectory || finalFile.parentFile!!.mkdirs())
+                java.nio.file.Files.move(stagedFile.toPath(), finalFile.toPath(), java.nio.file.StandardCopyOption.ATOMIC_MOVE)
+                createdFiles += finalFile
+            }
+            kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+              database.withTransaction {
+                if (root.optString("format") == DatabaseBackupCodec.FORMAT) {
+                    DatabaseBackupCodec.restore(database.openHelper.writableDatabase, root, ::resolveImagePath)
+                    return@withTransaction
+                }
                 // 1. Restore Categories
                 if (root.has("categories")) {
                     val catArray = root.getJSONArray("categories")
@@ -864,7 +571,6 @@ class BackupRestoreRepository(
 
                 // 5. Restore Transactions & Participants
                 if (root.has("transactions")) {
-                    database.expenseAllocationDao().clearAllAllocations()
                     val txnArray = root.getJSONArray("transactions")
                     for (i in 0 until txnArray.length()) {
                         val obj = txnArray.getJSONObject(i)
@@ -1169,25 +875,7 @@ class BackupRestoreRepository(
                 }
             }
 
-            // 3. Finalize Staged Files (Only after DB transaction commits successfully!)
-            for ((key, stagedFile) in stagedImageMap) {
-                val finalFile = targetDestinationMap[key] ?: continue
-                finalFile.parentFile?.mkdirs()
-                try {
-                    java.nio.file.Files.move(
-                        stagedFile.toPath(),
-                        finalFile.toPath(),
-                        java.nio.file.StandardCopyOption.REPLACE_EXISTING,
-                        java.nio.file.StandardCopyOption.ATOMIC_MOVE
-                    )
-                } catch (_: Exception) {
-                    java.nio.file.Files.copy(
-                        stagedFile.toPath(),
-                        finalFile.toPath(),
-                        java.nio.file.StandardCopyOption.REPLACE_EXISTING
-                    )
-                    stagedFile.delete()
-                }
+              committed = true
             }
 
             true
@@ -1195,7 +883,7 @@ class BackupRestoreRepository(
             // DB transaction failed or corrupted: rollback!
             false
         } finally {
-            // Guarantee cleanup of staging directory on all exit paths
+            if (!committed) createdFiles.forEach { it.delete() }
             stagingDir?.deleteRecursively()
         }
     }

@@ -21,7 +21,13 @@ class GmailConnectActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        chooseGoogleAccount()
+        selectedAccount = savedInstanceState?.getString("selectedAccount")
+        if (savedInstanceState == null) chooseGoogleAccount()
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putString("selectedAccount", selectedAccount)
+        super.onSaveInstanceState(outState)
     }
 
     @Suppress("DEPRECATION")
@@ -60,14 +66,14 @@ class GmailConnectActivity : ComponentActivity() {
                     credential.selectedAccountName = account
                     credential.token
                 }
-                getSharedPreferences(GmailSyncScheduler.PREFS, MODE_PRIVATE)
-                    .edit().putString(GmailSyncScheduler.ACCOUNT_KEY, account).apply()
-                GmailSyncScheduler.schedule(this@GmailConnectActivity)
+                GmailSyncScheduler.connect(this@GmailConnectActivity, account)
                 finishWithMessage("HDFC email transaction sync connected")
             } catch (recoverable: UserRecoverableAuthException) {
                 @Suppress("DEPRECATION")
                 recoverable.intent?.let { startActivityForResult(it, REQUEST_CONSENT) }
                     ?: finishWithMessage("Google authorization could not be opened. Please try again.")
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
             } catch (_: Exception) {
                 finishWithMessage("Gmail authorization failed. Please try again.")
             }

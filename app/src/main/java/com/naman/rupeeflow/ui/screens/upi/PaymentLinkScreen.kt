@@ -52,8 +52,7 @@ fun PaymentLinkScreen(
     val app = context.applicationContext as? RupeeFlowApplication
 
     val parsed = remember(rawLinkUrl) {
-        val decoded = runCatching { Uri.decode(rawLinkUrl) }.getOrDefault(rawLinkUrl)
-        PaymentLinkManager.parsePaymentLink(Uri.parse(decoded))
+        PaymentLinkManager.parsePaymentLink(Uri.parse(rawLinkUrl))
     }
 
     var launchStatus by remember { mutableStateOf<String?>(null) }
@@ -177,8 +176,17 @@ fun PaymentLinkScreen(
                         )
                     }
                 } else {
+                    Text(
+                        "Confirm the recipient and amount with the sender before paying. This link does not verify the sender's identity.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = AppTheme.colors.textSecondary
+                    )
                     Button(
                         onClick = {
+                            if (parsed.isExpired()) {
+                                launchStatus = "This payment link has expired. Ask for a fresh link."
+                                return@Button
+                            }
                             val ladder = UpiIntentBuilder.buildFallbackLaunchLadder(
                                 receiverUpiId = parsed.receiverUpiId,
                                 receiverName = parsed.receiverName,

@@ -22,6 +22,41 @@ object GmailSyncScheduler {
     private const val UNIQUE_WORK = "rupeeflow_hdfc_gmail_sync"
     private const val INITIAL_WORK = "rupeeflow_hdfc_gmail_initial_sync"
     private const val IMMEDIATE_WORK = "rupeeflow_hdfc_gmail_immediate_sync"
+    private const val SESSION_KEY = "connection_session"
+    private const val SCAN_QUERY = "scan_query"
+    private const val SCAN_STARTED = "scan_started"
+    private const val SCAN_PAGE = "scan_page"
+
+    data class Scan(val query: String, val startedAt: Long, val pageToken: String?)
+
+    fun connectionSession(context: Context): String =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(SESSION_KEY, "legacy").orEmpty()
+
+    fun connect(context: Context, account: String) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putString(ACCOUNT_KEY, account)
+            .putString(SESSION_KEY, java.util.UUID.randomUUID().toString())
+            .remove(LAST_SYNC_KEY).remove(SCAN_QUERY).remove(SCAN_STARTED).remove(SCAN_PAGE)
+            .remove(LAST_SYNC_ERROR_KEY).putBoolean(AUTH_EXPIRED_KEY, false).apply()
+        schedule(context)
+    }
+
+    fun loadScan(context: Context): Scan? {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val query = prefs.getString(SCAN_QUERY, null) ?: return null
+        return Scan(query, prefs.getLong(SCAN_STARTED, 0L), prefs.getString(SCAN_PAGE, null))
+    }
+
+    fun saveScan(context: Context, scan: Scan) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putString(SCAN_QUERY, scan.query).putLong(SCAN_STARTED, scan.startedAt)
+            .putString(SCAN_PAGE, scan.pageToken).apply()
+    }
+
+    fun clearScan(context: Context) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .remove(SCAN_QUERY).remove(SCAN_STARTED).remove(SCAN_PAGE).apply()
+    }
 
     fun isConnected(context: Context): Boolean = !getConnectedAccount(context).isNullOrBlank()
 
@@ -58,6 +93,7 @@ object GmailSyncScheduler {
             .putLong(LAST_SYNC_ATTEMPT_KEY, timestamp)
             .putBoolean(AUTH_EXPIRED_KEY, false)
             .remove(LAST_SYNC_ERROR_KEY)
+            .remove(SCAN_QUERY).remove(SCAN_STARTED).remove(SCAN_PAGE)
             .apply()
     }
 
@@ -119,7 +155,7 @@ object GmailSyncScheduler {
             .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
             .build()
         WorkManager.getInstance(context).enqueueUniqueWork(
-            IMMEDIATE_WORK, ExistingWorkPolicy.REPLACE, request
+            IMMEDIATE_WORK, ExistingWorkPolicy.KEEP, request
         )
     }
 
@@ -131,6 +167,8 @@ object GmailSyncScheduler {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .edit()
             .remove(ACCOUNT_KEY)
+            .putString(SESSION_KEY, java.util.UUID.randomUUID().toString())
+            .remove(SCAN_QUERY).remove(SCAN_STARTED).remove(SCAN_PAGE)
             .remove(LAST_SYNC_KEY)
             .remove(LAST_SYNC_ATTEMPT_KEY)
             .remove(LAST_SYNC_ERROR_KEY)

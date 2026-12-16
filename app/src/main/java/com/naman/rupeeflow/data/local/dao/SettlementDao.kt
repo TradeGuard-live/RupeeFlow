@@ -36,10 +36,10 @@ interface SettlementDao {
     @Query("SELECT * FROM settlements WHERE referenceNumber = :refNum LIMIT 1")
     suspend fun getSettlementByReferenceNumber(refNum: String): SettlementEntity?
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Upsert
     suspend fun insertSettlement(settlement: SettlementEntity): Long
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Upsert
     suspend fun insertSettlements(settlements: List<SettlementEntity>)
 
     @Update

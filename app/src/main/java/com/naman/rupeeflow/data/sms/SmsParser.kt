@@ -37,6 +37,8 @@ data class ParsedSmsResult(
 
 object SmsParser {
 
+    const val MAX_MESSAGE_CHARS = 32_768
+
     // Modular Indian Bank & UPI message parser pipeline
     private val parsers: List<BankMessageParser> = listOf(
         UpiAppNotificationParser(),
@@ -68,6 +70,9 @@ object SmsParser {
         packageName: String? = null,
         timestamp: Long = System.currentTimeMillis()
     ): ParsedSmsResult {
+        if (title.length.toLong() + body.length > MAX_MESSAGE_CHARS) {
+            return ParsedSmsResult(isValidTransaction = false, rejectionReason = "MESSAGE_TOO_LARGE")
+        }
         val trimmedTitle = title.trim()
         val trimmedBody = body.trim()
         val combined = when {

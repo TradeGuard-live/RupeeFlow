@@ -138,7 +138,8 @@ class DefaultAppContainer(private val context: Context) : AppContainer {
     override val savingsGoalRepository: SavingsGoalRepository by lazy {
         SavingsGoalRepositoryImpl(
             savingsGoalDao = database.savingsGoalDao(),
-            savingsEntryDao = database.savingsEntryDao()
+            savingsEntryDao = database.savingsEntryDao(),
+            database = database
         )
     }
 
