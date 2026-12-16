@@ -22,3 +22,7 @@ RUPEEFLOW_PAYMENT_LINK_BASE_URL=https://pay.yourdomain.com/pay
 ```
 
 4. If your domain is not yet deployed to public hosting, links can still be created and parsed locally inside RupeeFlow (`rupeeflow://pay?...` or configured HTTPS App Links), while external mobile browsers require deploying `hosting/payment-page/` to your HTTPS domain.
+
+## Security limits
+
+Links are unsigned payment instructions: validate recipient and amount independently. Opening a link or returning from a UPI app is not proof of payment. Configure verified App Links only after deploying a real assetlinks certificate association; the current manifest leaves verification disabled. Deploy updated static page validation alongside the Android build.
