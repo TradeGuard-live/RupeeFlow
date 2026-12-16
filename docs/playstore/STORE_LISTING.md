@@ -7,7 +7,7 @@ RupeeFlow: Smart Expense Tracker & Ledger
 Track daily expenses, split bills with friend groups & manage debts offline.
 
 ## Full Description (4000 chars max)
-RupeeFlow is a 100% offline, privacy-first personal finance and debt ledger application tailored for Indian financial workflows (paise-precise arithmetic, UPI, net banking, cash, and group splits).
+RupeeFlow is a local-first, privacy-first personal finance and debt ledger application tailored for Indian financial workflows (paise-precise arithmetic, UPI, net banking, cash, and group splits).
 
 ### Key Features
 
@@ -30,7 +30,7 @@ Optionally auto-detect bank debit SMS and notification alerts from Indian banks 
 Export encrypted database backups secured by PBKDF2 with HMAC-SHA256 and authenticated AES-256-GCM. Transfer your financial data securely across devices without relying on third-party cloud servers.
 
 • **100% Offline & Private**
-No accounts, no cloud servers, no trackers, no advertisements. Your data stays entirely in local SQLite storage on your device.
+Optional Google account connection for Gmail sync; no advertising or analytics SDKs. Your data stays entirely in local SQLite storage on your device.
 
 ---
 

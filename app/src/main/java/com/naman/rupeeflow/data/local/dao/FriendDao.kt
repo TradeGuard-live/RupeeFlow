@@ -21,10 +21,10 @@ interface FriendDao {
     @Query("SELECT * FROM friends WHERE id = :id")
     fun getFriendByIdFlow(id: Long): Flow<FriendEntity?>
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Upsert
     suspend fun insertFriend(friend: FriendEntity): Long
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Upsert
     suspend fun insertFriends(friends: List<FriendEntity>)
 
     @Update

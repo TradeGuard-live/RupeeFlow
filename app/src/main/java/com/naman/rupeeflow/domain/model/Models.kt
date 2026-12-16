@@ -269,6 +269,9 @@ data class Transaction(
     val upiFailureReason: String? = null,
     val tagId: Long? = null,
     val tag: Tag? = null,
+    // ✅ Preserve full multi-tag selection from transaction_tags join table without altering Room schema
+    val tagIds: List<Long> = emptyList(),
+    val tags: List<Tag> = emptyList(),
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis()
 ) {

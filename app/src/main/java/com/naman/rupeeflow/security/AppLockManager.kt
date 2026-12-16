@@ -130,6 +130,7 @@ class AppLockManager(
             lastBackgroundTime = System.currentTimeMillis()
             Log.d(TAG, "Application genuinely entered background at $lastBackgroundTime")
             if (_isBiometricEnabled.value) {
+                relockSession()
                 // Instantly redact widget values on home screen when app backgrounds
                 com.naman.rupeeflow.widget.RupeeFlowWidgetManager.updateAllWidgets(activity)
             }

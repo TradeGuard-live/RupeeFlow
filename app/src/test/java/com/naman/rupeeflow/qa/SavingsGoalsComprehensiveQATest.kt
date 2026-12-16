@@ -50,7 +50,8 @@ class SavingsGoalsComprehensiveQATest {
 
         savingsRepo = SavingsGoalRepositoryImpl(
             savingsGoalDao = db.savingsGoalDao(),
-            savingsEntryDao = db.savingsEntryDao()
+            savingsEntryDao = db.savingsEntryDao(),
+            database = db
         )
         categoryRepo = CategoryRepositoryImpl(db.categoryDao())
         friendRepo = FriendRepositoryImpl(db.friendDao())
@@ -592,7 +593,7 @@ class SavingsGoalsComprehensiveQATest {
         savingsRepo.addDeposit(goalId, 250000L, System.currentTimeMillis(), "Saved ₹2,500")
 
         // Reconnect via fresh repository on same DB
-        val freshRepo = SavingsGoalRepositoryImpl(db.savingsGoalDao(), db.savingsEntryDao())
+        val freshRepo = SavingsGoalRepositoryImpl(db.savingsGoalDao(), db.savingsEntryDao(), db)
         val loaded = freshRepo.getGoalByIdSync(goalId)
         assertNotNull(loaded)
         assertEquals(250000L, loaded!!.currentSavedPaise)

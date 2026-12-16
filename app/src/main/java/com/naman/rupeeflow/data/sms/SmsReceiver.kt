@@ -21,8 +21,8 @@ class SmsReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action != Telephony.Sms.Intents.SMS_RECEIVED_ACTION) return
 
-        val messages = Telephony.Sms.Intents.getMessagesFromIntent(intent)
-        if (messages.isNullOrEmpty()) return
+        val messages = runCatching { Telephony.Sms.Intents.getMessagesFromIntent(intent) }.getOrNull()
+        if (messages.isNullOrEmpty() || messages.size > 32) return
 
         val app = context.applicationContext as? RupeeFlowApplication ?: return
         val userPrefsRepo = app.appContainer.userPreferencesRepository
@@ -36,6 +36,7 @@ class SmsReceiver : BroadcastReceiver() {
             sender = sms.displayOriginatingAddress ?: sms.originatingAddress
             timestamp = sms.timestampMillis
             fullBodyBuilder.append(sms.displayMessageBody ?: sms.messageBody ?: "")
+            if (fullBodyBuilder.length > SmsParser.MAX_MESSAGE_CHARS) return
         }
 
         val fullBody = fullBodyBuilder.toString()
@@ -65,8 +66,7 @@ class SmsReceiver : BroadcastReceiver() {
                         com.naman.rupeeflow.location.LocationDiagnostics.logCaptureSkippedOff()
                         null
                     }
-                    prefs.locationCaptureMode == com.naman.rupeeflow.domain.model.LocationCaptureMode.ON_DETECTION ||
-                    com.naman.rupeeflow.location.OfflineLocationManager.hasPermission(context) -> {
+                    prefs.locationCaptureMode == com.naman.rupeeflow.domain.model.LocationCaptureMode.ON_DETECTION -> {
                         com.naman.rupeeflow.location.LocationDiagnostics.logCaptureRequested("SMS received")
                         com.naman.rupeeflow.location.OfflineLocationManager.captureDetectionLocation(context, timeoutMs = 2500L)
                     }

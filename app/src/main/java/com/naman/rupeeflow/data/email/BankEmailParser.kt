@@ -54,7 +54,7 @@ object EmailParserLogger {
         rejectedUtrReasons: List<String> = emptyList()
     ) {
         val msg = buildString {
-            append("msgId=").append(messageId?.take(16) ?: "n/a")
+            append("emailParse")
             append(" mimes=").append(discoveredMimeTypes.distinct().joinToString(",").ifBlank { "none" })
             append(" selectedMime=").append(selectedMimeType)
             append(" parser=").append(parserName)
@@ -78,7 +78,7 @@ object EmailParserLogger {
         discoveredMimeTypes: List<String>,
         reason: String
     ) {
-        val msg = "msgId=${messageId?.take(16) ?: "n/a"} mimes=${discoveredMimeTypes.distinct().joinToString(",")} skipped=$reason"
+        val msg = "emailSkipped mimes=${discoveredMimeTypes.distinct().joinToString(",")} skipped=$reason"
         try {
             Log.d(TAG, msg)
         } catch (_: Exception) {
@@ -105,8 +105,12 @@ object EmailMimeExtractor {
         val htmlParts = mutableListOf<String>()
         val discoveredMimes = mutableListOf<String>()
 
-        fun visit(part: MessagePart?) {
-            if (part == null) return
+        var visited = 0
+        var encodedChars = 0L
+        var exceededLimit = false
+        fun visit(part: MessagePart?, depth: Int) {
+            if (part == null || exceededLimit) return
+            if (++visited > 100 || depth > 16) { exceededLimit = true; return }
             val mimeType = part.mimeType
                 ?.substringBefore(';')
                 ?.trim()
@@ -117,7 +121,9 @@ object EmailMimeExtractor {
             }
 
             val rawData = part.body?.data
-            if (!rawData.isNullOrBlank()) {
+            if (!rawData.isNullOrBlank() && mimeType in setOf("text/plain", "text/html", "")) {
+                encodedChars += rawData.length
+                if (encodedChars > 1_048_576) { exceededLimit = true; return }
                 val decodedText = decodePartBody(rawData, part)
                 if (decodedText.isNotBlank()) {
                     when (mimeType) {
@@ -132,10 +138,11 @@ object EmailMimeExtractor {
                 }
             }
 
-            part.parts.orEmpty().forEach(::visit)
+            part.parts.orEmpty().forEach { visit(it, depth + 1) }
         }
 
-        visit(root)
+        visit(root, 0)
+        if (exceededLimit) return EmailMimeExtractionResult("", selectedMimeType = "size_limit")
 
         val joinedPlain = plainParts.joinToString("\n").trim()
         val joinedHtml = htmlParts.joinToString("\n").trim()
@@ -376,6 +383,7 @@ object EmailParserRegistry {
         discoveredMimeTypes: List<String>,
         selectedMimeType: String
     ): ParsedSmsResult? {
+        if ((body?.length ?: 0) > 786_432 || (subject?.length ?: 0) > 4096) return null
         for (parser in parsers) {
             if (parser.canParse(fromHeader, subject, body)) {
                 if (parser is HdfcEmailParser) {

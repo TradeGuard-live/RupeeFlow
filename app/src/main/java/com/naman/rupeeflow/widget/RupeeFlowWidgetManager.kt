@@ -32,7 +32,7 @@ object RupeeFlowWidgetManager {
      */
     suspend fun isAppLocked(context: Context): Boolean = withContext(Dispatchers.IO) {
         try {
-            val app = context.applicationContext as? RupeeFlowApplication ?: return@withContext false
+            val app = context.applicationContext as? RupeeFlowApplication ?: return@withContext true
             val userPrefs = app.appContainer.userPreferencesRepository.userPreferencesFlow.firstOrNull()
             if (userPrefs?.biometricLockEnabled == true) {
                 val lockState = app.appContainer.appLockManager.lockState.value
@@ -40,8 +40,10 @@ object RupeeFlowWidgetManager {
             } else {
                 false
             }
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
         } catch (_: Exception) {
-            false
+            true
         }
     }
 
@@ -80,9 +82,11 @@ object RupeeFlowWidgetManager {
             val locked = isAppLocked(context)
             val summary = if (locked) FinancialSummary() else getFinancialSummary(context)
             withContext(Dispatchers.Main) {
-                updateMoneySnapshotWidgets(context, summary, locked)
+                // A background transition may have happened while the database was loading.
+                val redact = locked || isAppLocked(context)
+                updateMoneySnapshotWidgets(context, summary, redact)
                 updateQuickAddWidgets(context)
-                updateSpendingSummaryWidgets(context, summary, locked)
+                updateSpendingSummaryWidgets(context, summary, redact)
             }
         }
     }

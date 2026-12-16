@@ -121,3 +121,67 @@ fun TagSelectorSection(
         }
     }
 }
+
+// ✅ Multi-tag selector allowing users to attach multiple categories/tags to a UPI merchant payment
+@Composable
+fun MultiTagSelectorSection(
+    tags: List<Tag>,
+    selectedTagIds: Set<Long>,
+    onToggleTag: (Long) -> Unit,
+    onClearTags: () -> Unit = {},
+    label: String = "Tags (Optional)",
+    modifier: Modifier = Modifier
+) {
+    Column(modifier = modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    imageVector = Icons.Default.LocalOffer,
+                    contentDescription = null,
+                    tint = AppTheme.colors.primaryAccent,
+                    modifier = Modifier.size(15.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = if (selectedTagIds.isEmpty()) label else "$label (${selectedTagIds.size} selected)",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = AppTheme.colors.textSecondary,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+        }
+        Spacer(modifier = Modifier.height(6.dp))
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            FilterChip(
+                selected = selectedTagIds.isEmpty(),
+                onClick = onClearTags,
+                label = { Text("None", style = MaterialTheme.typography.labelSmall) }
+            )
+            tags.forEach { tag ->
+                val color = parseTagColor(tag.colorHex)
+                FilterChip(
+                    selected = selectedTagIds.contains(tag.id),
+                    onClick = { onToggleTag(tag.id) },
+                    leadingIcon = {
+                        Box(
+                            modifier = Modifier
+                                .size(8.dp)
+                                .clip(CircleShape)
+                                .background(color)
+                        )
+                    },
+                    label = { Text(tag.name, style = MaterialTheme.typography.labelSmall) }
+                )
+            }
+        }
+    }
+}

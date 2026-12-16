@@ -162,6 +162,14 @@ android {
 }
 
 dependencies {
+    constraints {
+        implementation("com.google.guava:guava:33.7.2-android") {
+            because("Fix GHSA-xxph-c9ww-hj94 in the resolved Gmail client dependency graph")
+        }
+        testImplementation("org.bouncycastle:bcprov-jdk18on:1.85") {
+            because("Fix OSV-reported ASN.1, name-constraint and cryptographic issues in the test dependency graph")
+        }
+    }
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.3")
 
     // AndroidX Core & Lifecycle
@@ -215,7 +223,7 @@ dependencies {
     testImplementation("junit:junit:4.13.2")
     testImplementation("androidx.test:core:1.6.1")
     testImplementation("androidx.test.ext:junit:1.2.1")
-    testImplementation("org.json:json:20240303")
+    testImplementation("org.json:json:20260719")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.9.0")
     testImplementation("org.mockito:mockito-core:5.14.2")
     testImplementation("androidx.room:room-testing:$roomVersion")
@@ -231,6 +239,24 @@ dependencies {
     androidTestImplementation("androidx.room:room-testing:$roomVersion")
     androidTestImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.9.0")
     debugImplementation("androidx.compose.ui:ui-test-manifest")
+}
+
+// Scan the resolved graph, including transitives, rather than an empty source scan.
+tasks.register("writeDependencyInventory") {
+    doLast {
+        val coordinates = listOf("releaseRuntimeClasspath", "debugUnitTestRuntimeClasspath")
+            .flatMap { name ->
+                configurations.getByName(name).incoming.resolutionResult.allComponents.mapNotNull { component ->
+                    (component.id as? org.gradle.api.artifacts.component.ModuleComponentIdentifier)?.let {
+                        "${it.group}:${it.module}:${it.version}"
+                    }
+                }
+            }.distinct().sorted()
+        check(coordinates.isNotEmpty()) { "Dependency inventory must not be empty" }
+        val report = layout.buildDirectory.file("reports/security/maven-dependencies.txt").get().asFile
+        report.parentFile.mkdirs()
+        report.writeText(coordinates.joinToString("\n", postfix = "\n"))
+    }
 }
 
 // Strictly fail production release tasks if permanent release signing keystore is missing

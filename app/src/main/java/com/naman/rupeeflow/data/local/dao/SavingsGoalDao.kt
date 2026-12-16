@@ -26,10 +26,10 @@ interface SavingsGoalDao {
     @Query("SELECT * FROM savings_goals WHERE id = :id")
     fun getGoalByIdFlow(id: Long): Flow<SavingsGoalEntity?>
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Upsert
     suspend fun insertGoal(goal: SavingsGoalEntity): Long
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Upsert
     suspend fun insertGoals(goals: List<SavingsGoalEntity>): List<Long>
 
     @Update

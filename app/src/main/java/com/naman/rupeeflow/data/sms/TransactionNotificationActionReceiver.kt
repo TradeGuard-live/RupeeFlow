@@ -4,6 +4,8 @@ import android.app.NotificationManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import androidx.room.withTransaction
+import kotlinx.coroutines.flow.first
 import com.naman.rupeeflow.MainActivity
 import com.naman.rupeeflow.RupeeFlowApplication
 import com.naman.rupeeflow.data.repository.CategoryRepository
@@ -37,6 +39,7 @@ class TransactionNotificationActionReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
         if (intent == null) return
         val action = intent.action ?: return
+        if (action !in setOf(ACTION_ADD_EXPENSE, ACTION_IGNORE, ACTION_DELETE)) return
         val pendingId = intent.getLongExtra(EXTRA_PENDING_ID, -1L)
         val notificationId = intent.getIntExtra(EXTRA_NOTIFICATION_ID, pendingId.toInt())
 
@@ -55,7 +58,15 @@ class TransactionNotificationActionReceiver : BroadcastReceiver() {
 
         CoroutineScope(Dispatchers.IO).launch {
             try {
-                when (action) {
+                val prefs = app.appContainer.userPreferencesRepository.userPreferencesFlow.first()
+                if (prefs.biometricLockEnabled &&
+                    app.appContainer.appLockManager.lockState.value != com.naman.rupeeflow.security.AppLockState.UNLOCKED
+                ) {
+                    openReviewScreen(context, pendingId)
+                    return@launch
+                }
+                app.appContainer.database.withTransaction {
+                  when (action) {
                     ACTION_ADD_EXPENSE -> {
                         handleAddExpense(
                             context = context,
@@ -83,6 +94,7 @@ class TransactionNotificationActionReceiver : BroadcastReceiver() {
                             pendingRepo = pendingRepo
                         )
                     }
+                  }
                 }
             } catch (_: Exception) {
                 // Safeguard against background thread termination exceptions
@@ -108,7 +120,7 @@ class TransactionNotificationActionReceiver : BroadcastReceiver() {
         }
 
         // Idempotency: If already approved/resolved, do not create duplicate transactions
-        if (pending.status == PendingStatus.RESOLVED) {
+        if (pending.status == PendingStatus.RESOLVED || pending.status == PendingStatus.IGNORED) {
             cancelNotification(context, notificationId)
             return
         }

@@ -67,6 +67,8 @@ class RupeeFlowNotificationListener : NotificationListenerService() {
         if ((notification.flags and Notification.FLAG_GROUP_SUMMARY) != 0) return
 
         val pkg = sbn.packageName ?: return
+        val isGmailPackage = pkg == GMAIL_PACKAGE
+        if (!isGmailPackage && pkg !in supportedPackages) return
         val extras = notification.extras ?: return
 
         val app = applicationContext as? RupeeFlowApplication ?: return
@@ -92,10 +94,13 @@ class RupeeFlowNotificationListener : NotificationListenerService() {
             .joinToString("\n")
             .trim()
         val combined = "$title $content".trim()
-        if (combined.isBlank()) return
+        if (combined.isBlank() || combined.length > SmsParser.MAX_MESSAGE_CHARS) return
 
         // Fast in-memory deduplication check
-        val dedupeKey = "${sbn.key}_${notification.`when`}"
+        // Updates to a notification can contain new transaction evidence even with the same key/time.
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(combined.toByteArray()).joinToString("") { "%02x".format(it) }
+        val dedupeKey = "${sbn.key}_${notification.`when`}_$digest"
         if (!processedKeys.add(dedupeKey)) return
         if (processedKeys.size > 200) {
             val iterator = processedKeys.iterator()
@@ -104,14 +109,6 @@ class RupeeFlowNotificationListener : NotificationListenerService() {
                 iterator.remove()
             }
         }
-
-        val isGmailPackage = pkg == GMAIL_PACKAGE
-        val isFinancialApp = supportedPackages.contains(pkg) ||
-            pkg.contains("bank", ignoreCase = true) ||
-            pkg.contains("pay", ignoreCase = true) ||
-            pkg.contains("upi", ignoreCase = true)
-
-        if (!isFinancialApp && !isGmailPackage) return
 
         serviceScope.launch {
             try {
@@ -151,7 +148,11 @@ class RupeeFlowNotificationListener : NotificationListenerService() {
                     source = TransactionSource.NOTIFICATION,
                     sourcePackage = pkg
                 )
+            } catch (cancelled: CancellationException) {
+                processedKeys.remove(dedupeKey)
+                throw cancelled
             } catch (_: Exception) {
+                processedKeys.remove(dedupeKey)
                 // Safeguard against unhandled exceptions during background processing
             }
         }
@@ -208,8 +209,7 @@ class RupeeFlowNotificationListener : NotificationListenerService() {
                     com.naman.rupeeflow.location.LocationDiagnostics.logCaptureSkippedOff()
                     null
                 }
-                prefs.locationCaptureMode == com.naman.rupeeflow.domain.model.LocationCaptureMode.ON_DETECTION ||
-                    com.naman.rupeeflow.location.OfflineLocationManager.hasPermission(applicationContext) -> {
+                prefs.locationCaptureMode == com.naman.rupeeflow.domain.model.LocationCaptureMode.ON_DETECTION -> {
                     com.naman.rupeeflow.location.LocationDiagnostics.logCaptureRequested("Notification received")
                     com.naman.rupeeflow.location.OfflineLocationManager.captureDetectionLocation(applicationContext, timeoutMs = 2500L)
                 }
@@ -248,8 +248,9 @@ class RupeeFlowNotificationListener : NotificationListenerService() {
             val coordinator = TransactionIngestionCoordinator(app.appContainer.database)
             val outcome = coordinator.ingestDetectedTransaction(
                 pending = entity,
-                upiSettlementManager = app.appContainer.upiSettlementManager,
-                upiPaymentReconciler = app.appContainer.upiPaymentReconciler
+                upiSettlementManager = if (sourcePackage == GMAIL_PACKAGE) null else app.appContainer.upiSettlementManager,
+                upiPaymentReconciler = if (sourcePackage == GMAIL_PACKAGE) null else app.appContainer.upiPaymentReconciler,
+                allowAutomaticReconciliation = sourcePackage != GMAIL_PACKAGE
             )
             if (source == TransactionSource.EMAIL) {
                 GmailSyncScheduler.recordEmailTransactionDetected(applicationContext, parseResult.timestamp)

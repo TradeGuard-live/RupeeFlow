@@ -14,6 +14,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -53,6 +54,8 @@ class MainActivity : FragmentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Fail closed until persisted security preferences have loaded.
+        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         latestIntentState.value = intent
 
         // Bind task tracking service to detect when user removes app from Recents switcher
@@ -76,6 +79,10 @@ class MainActivity : FragmentActivity() {
             val lockState by appLockViewModel.lockState.collectAsStateWithLifecycle()
             val isBiometricEnabled by appLockViewModel.isBiometricEnabled.collectAsStateWithLifecycle()
             val navController = rememberNavController()
+            var hasAuthenticatedSession by remember { mutableStateOf(false) }
+            LaunchedEffect(lockState) {
+                if (lockState == AppLockState.UNLOCKED) hasAuthenticatedSession = true
+            }
 
             // Cold-start / fresh launch splash state:
             // Plays on cold launch and when reopened after being removed from Recents.
@@ -87,7 +94,7 @@ class MainActivity : FragmentActivity() {
             // Security Hardening: Apply FLAG_SECURE to prevent task switcher snapshot leaks
             // and unauthorized screen captures whenever biometric lock is enabled or locked
             LaunchedEffect(isBiometricEnabled, lockState) {
-                if (isBiometricEnabled || lockState == AppLockState.LOCKED) {
+                if (isBiometricEnabled || lockState != AppLockState.UNLOCKED) {
                     window.setFlags(
                         WindowManager.LayoutParams.FLAG_SECURE,
                         WindowManager.LayoutParams.FLAG_SECURE
@@ -108,9 +115,10 @@ class MainActivity : FragmentActivity() {
                         // ✅ Mount main application whenever initialized and splash completed so that
                         // navigation backstack, open modal sheets, and active form
                         // states survive biometric authentication and external pickers
-                        if (!isSplashVisible && lockState != AppLockState.INITIALIZING) {
+                        if (!isSplashVisible && hasAuthenticatedSession && lockState != AppLockState.INITIALIZING) {
                             val activeIntent by latestIntentState
-                            LaunchedEffect(activeIntent) {
+                            LaunchedEffect(activeIntent, lockState) {
+                                if (lockState != AppLockState.UNLOCKED) return@LaunchedEffect
                                 val currentIntent = activeIntent ?: return@LaunchedEffect
                                 val target = currentIntent.getStringExtra("EXTRA_NAVIGATE_TO")
                                 if (target == "pending_review") {
@@ -132,7 +140,20 @@ class MainActivity : FragmentActivity() {
                         // completely obscuring all protected financial data until authenticated
                         if (!isSplashVisible) {
                             if (isBiometricEnabled && lockState == AppLockState.LOCKED) {
-                                AppLockScreen(viewModel = appLockViewModel)
+                                // A separate modal window also obscures existing Compose dialogs
+                                // while preserving navigation and in-flight attachment state.
+                                androidx.compose.ui.window.Dialog(
+                                    onDismissRequest = {},
+                                    properties = androidx.compose.ui.window.DialogProperties(
+                                        dismissOnBackPress = false,
+                                        dismissOnClickOutside = false,
+                                        usePlatformDefaultWidth = false,
+                                        decorFitsSystemWindows = false,
+                                        securePolicy = androidx.compose.ui.window.SecureFlagPolicy.SecureOn
+                                    )
+                                ) {
+                                    AppLockScreen(viewModel = appLockViewModel)
+                                }
                             } else if (lockState == AppLockState.INITIALIZING) {
                                 Box(
                                     modifier = Modifier

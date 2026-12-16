@@ -22,7 +22,7 @@ interface ExpenseGroupDao {
     @Query("SELECT * FROM expense_groups WHERE id = :id")
     fun getExpenseGroupByIdFlow(id: Long): Flow<ExpenseGroupEntity?>
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Upsert
     suspend fun insertExpenseGroup(group: ExpenseGroupEntity): Long
 
     @Update

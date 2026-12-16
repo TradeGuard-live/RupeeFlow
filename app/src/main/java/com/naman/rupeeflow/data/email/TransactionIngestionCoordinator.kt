@@ -9,6 +9,7 @@ import com.naman.rupeeflow.data.local.entity.TransactionEntity
 import com.naman.rupeeflow.data.local.entity.TransactionIngestionKeyEntity
 import com.naman.rupeeflow.domain.matching.MerchantNormalizer
 import com.naman.rupeeflow.domain.model.PendingStatus
+import com.naman.rupeeflow.domain.model.TransactionType
 import com.naman.rupeeflow.domain.model.TransactionStatus
 import com.naman.rupeeflow.upi.UpiPaymentReconciler
 import com.naman.rupeeflow.upi.UpiSettlementManager
@@ -50,7 +51,8 @@ class TransactionIngestionCoordinator(private val database: RupeeFlowDatabase) {
         pending: PendingTransactionEntity,
         externalMessageId: String? = null,
         upiSettlementManager: UpiSettlementManager? = null,
-        upiPaymentReconciler: UpiPaymentReconciler? = null
+        upiPaymentReconciler: UpiPaymentReconciler? = null,
+        allowAutomaticReconciliation: Boolean = true
     ): IngestionOutcome = database.withTransaction {
         val ingestionKeyDao = database.transactionIngestionKeyDao()
         val pendingDao = database.pendingTransactionDao()
@@ -70,7 +72,7 @@ class TransactionIngestionCoordinator(private val database: RupeeFlowDatabase) {
 
         if (normalizedRef != null) {
             val referenceClaim = ingestionKeyDao.claim(
-                TransactionIngestionKeyEntity("REF:$normalizedRef")
+                TransactionIngestionKeyEntity("REF:${postingDirection(pending.detectedType)}:${pending.detectedAmountPaise}:$normalizedRef")
             )
             if (referenceClaim == -1L) {
                 // ✅ Reference already arrived from another source (e.g. SMS before Email).
@@ -84,8 +86,8 @@ class TransactionIngestionCoordinator(private val database: RupeeFlowDatabase) {
             }
 
             // Legacy check against pending & confirmed rows stored before ingestion keys table
-            val legacyPending = pendingDao.findByUpiReference(rawRef!!)
-                ?: pendingDao.findByReference(rawRef)
+            val legacyPending = (pendingDao.findByUpiReference(rawRef!!)
+                ?: pendingDao.findByReference(rawRef))?.takeIf { samePosting(it, pending) }
             if (legacyPending != null) {
                 val enriched = mergePendingEnrichment(legacyPending, pending, normalizedRef)
                 if (enriched != null) {
@@ -96,7 +98,7 @@ class TransactionIngestionCoordinator(private val database: RupeeFlowDatabase) {
             }
             val legacyActiveTxn = (transactionDao.findByUpiReferenceNumber(rawRef)
                 ?: transactionDao.findByReferenceNumber(rawRef))
-                ?.takeIf { it.transactionStatus == TransactionStatus.ACTIVE }
+                ?.takeIf { it.transactionStatus == TransactionStatus.ACTIVE && samePosting(it, pending) }
             if (legacyActiveTxn != null) {
                 mergeActiveTransactionEnrichment(transactionDao, legacyActiveTxn, pending)
                 return@withTransaction IngestionOutcome.DuplicateSkipped("LEGACY_TXN_REF")
@@ -104,9 +106,8 @@ class TransactionIngestionCoordinator(private val database: RupeeFlowDatabase) {
         }
 
         // Reconcile against locally created PENDING UPI-initiated transactions BEFORE creating new pending entries
-        if (pending.status != PendingStatus.UNKNOWN && upiPaymentReconciler != null) {
-            val reconciledTxn = try {
-                upiPaymentReconciler.reconcileIncomingBankTransaction(
+        if (allowAutomaticReconciliation && pending.status != PendingStatus.UNKNOWN && upiPaymentReconciler != null) {
+            val reconciledTxn = upiPaymentReconciler.reconcileIncomingBankTransaction(
                     amountPaise = pending.detectedAmountPaise,
                     type = pending.detectedType,
                     referenceNumber = pending.referenceNumber,
@@ -118,9 +119,6 @@ class TransactionIngestionCoordinator(private val database: RupeeFlowDatabase) {
                     rawContent = pending.rawContent,
                     source = pending.source
                 )
-            } catch (_: Exception) {
-                null
-            }
             if (reconciledTxn != null) {
                 val auditId = pendingDao.insert(pending.copy(status = PendingStatus.RESOLVED))
                 return@withTransaction IngestionOutcome.ReconciledUpiPayment(reconciledTxn.id, auditId)
@@ -128,9 +126,8 @@ class TransactionIngestionCoordinator(private val database: RupeeFlowDatabase) {
         }
 
         // Reconcile against Split Pro pending QR / direct UPI settlements
-        if (pending.status != PendingStatus.UNKNOWN && upiSettlementManager != null) {
-            val reconciledSettlement = try {
-                upiSettlementManager.reconcileIncomingTransaction(
+        if (allowAutomaticReconciliation && pending.status != PendingStatus.UNKNOWN && upiSettlementManager != null) {
+            val reconciledSettlement = upiSettlementManager.reconcileIncomingTransaction(
                     amountPaise = pending.detectedAmountPaise,
                     type = pending.detectedType,
                     referenceNumber = pending.referenceNumber,
@@ -140,9 +137,6 @@ class TransactionIngestionCoordinator(private val database: RupeeFlowDatabase) {
                     timestamp = pending.timestamp,
                     rawContent = pending.rawContent
                 )
-            } catch (_: Exception) {
-                null
-            }
             if (reconciledSettlement != null) {
                 // Also mark any matching PaymentRequestEntity settled on independent bank UTR confirmation
                 reconcilePaymentRequestIfPresent(database, reconciledSettlement.id, rawRef = pending.upiReferenceNumber ?: pending.referenceNumber, pending = pending)
@@ -152,12 +146,10 @@ class TransactionIngestionCoordinator(private val database: RupeeFlowDatabase) {
         }
 
         // Check open shareable payment requests independently (if not attached to a settlement)
-        if (pending.status != PendingStatus.UNKNOWN && pending.detectedType == com.naman.rupeeflow.domain.model.TransactionType.INCOME && normalizedRef != null) {
-            val matchedReq = reconcileOpenPaymentRequestByEvidence(database, normalizedRef, pending)
-            if (matchedReq != null) {
-                val auditId = pendingDao.insert(pending.copy(status = PendingStatus.RESOLVED))
-                return@withTransaction IngestionOutcome.ReconciledSettlement(matchedReq.settlementId ?: 0L, auditId)
-            }
+        if (allowAutomaticReconciliation && pending.status != PendingStatus.UNKNOWN && pending.detectedType == com.naman.rupeeflow.domain.model.TransactionType.INCOME && normalizedRef != null) {
+            reconcileOpenPaymentRequestByEvidence(database, normalizedRef, pending)
+            // Request tracking is metadata. A standalone request must not consume the
+            // incoming income posting; leave it available for normal ledger approval.
         }
 
         // ✅ If incoming record brings a reference number and an earlier preview (e.g. notification or terse SMS)
@@ -169,12 +161,12 @@ class TransactionIngestionCoordinator(private val database: RupeeFlowDatabase) {
                 startMillis = pending.timestamp - enrichWindow,
                 endMillis = pending.timestamp + enrichWindow
             )
-            val missingRefMatch = candidates.firstOrNull { existing ->
+            val missingRefMatch = candidates.filter { existing ->
                 val existingRef = normalizeReference(existing.upiReferenceNumber ?: existing.referenceNumber)
                 existingRef == null &&
-                    existing.detectedType == pending.detectedType &&
+                    samePosting(existing, pending) &&
                     isSameMerchantOrBankAccount(existing, pending)
-            }
+            }.singleOrNull()
             if (missingRefMatch != null) {
                 val merged = mergePendingEnrichment(missingRefMatch, pending, normalizedRef)
                     ?: missingRefMatch.copy(
@@ -196,6 +188,7 @@ class TransactionIngestionCoordinator(private val database: RupeeFlowDatabase) {
         )
 
         for (existing in recentPending) {
+            if (!samePosting(existing, pending)) continue
             val existingRef = normalizeReference(existing.upiReferenceNumber ?: existing.referenceNumber)
             if (normalizedRef != null && existingRef != null && normalizedRef != existingRef) {
                 continue
@@ -264,7 +257,7 @@ class TransactionIngestionCoordinator(private val database: RupeeFlowDatabase) {
             endMillis = pending.timestamp + window
         )
         for (txn in recentTxns) {
-            if (txn.transactionStatus != TransactionStatus.ACTIVE) continue
+            if (txn.transactionStatus != TransactionStatus.ACTIVE || !samePosting(txn, pending)) continue
             val txnRef = normalizeReference(txn.upiReferenceNumber ?: txn.referenceNumber)
             if (normalizedRef != null && txnRef != null && normalizedRef != txnRef) {
                 continue
@@ -307,9 +300,10 @@ class TransactionIngestionCoordinator(private val database: RupeeFlowDatabase) {
             endMillis = incoming.timestamp + (24L * 60 * 60 * 1000L)
         )
         val match = (rawRef?.let { pendingDao.findByUpiReference(it) ?: pendingDao.findByReference(it) })
+            ?.takeIf { samePosting(it, incoming) }
             ?: candidates.firstOrNull { candidate ->
                 val candRef = normalizeReference(candidate.upiReferenceNumber ?: candidate.referenceNumber)
-                candRef == normalizedRef
+                candRef == normalizedRef && samePosting(candidate, incoming)
             }
             ?: return null
 
@@ -326,14 +320,14 @@ class TransactionIngestionCoordinator(private val database: RupeeFlowDatabase) {
     ) {
         val match = (rawRef?.let {
             transactionDao.findByUpiReferenceNumber(it) ?: transactionDao.findByReferenceNumber(it)
-        })?.takeIf { it.transactionStatus == TransactionStatus.ACTIVE }
+        })?.takeIf { it.transactionStatus == TransactionStatus.ACTIVE && samePosting(it, incoming) }
             ?: transactionDao.findSimilarRecent(
                 amountPaise = incoming.detectedAmountPaise,
                 startMillis = incoming.timestamp - (24L * 60 * 60 * 1000L),
                 endMillis = incoming.timestamp + (24L * 60 * 60 * 1000L)
             ).firstOrNull {
                 it.transactionStatus == TransactionStatus.ACTIVE &&
-                    normalizeReference(it.upiReferenceNumber ?: it.referenceNumber) == normalizedRef
+                    normalizeReference(it.upiReferenceNumber ?: it.referenceNumber) == normalizedRef && samePosting(it, incoming)
             }
             ?: return
 
@@ -488,7 +482,9 @@ class TransactionIngestionCoordinator(private val database: RupeeFlowDatabase) {
         pending: PendingTransactionEntity
     ): com.naman.rupeeflow.data.local.entity.PaymentRequestEntity? {
         val dao = database.paymentRequestDao()
-        val openRequests = dao.getOpenRequestsList().filter { it.expiresAt >= pending.timestamp }
+        val openRequests = dao.getOpenRequestsList().filter {
+            it.settlementId == null && pending.timestamp in it.createdAt..it.expiresAt
+        }
         if (openRequests.isEmpty()) return null
 
         val candidates = openRequests.map { req ->
@@ -499,7 +495,7 @@ class TransactionIngestionCoordinator(private val database: RupeeFlowDatabase) {
                 timestampMillis = req.createdAt,
                 knownRefsNormalized = setOfNotNull(normalizeReference(req.matchedUtr)),
                 hasOnlyLocalPlaceholderRef = req.matchedUtr.isNullOrBlank(),
-                expectedVpa = friend?.upiId ?: req.receiverUpiId,
+                expectedVpa = friend?.upiId,
                 expectedCounterpartyName = friend?.upiVerifiedName ?: friend?.name
             )
         }
@@ -528,7 +524,21 @@ class TransactionIngestionCoordinator(private val database: RupeeFlowDatabase) {
         return matchedReq
     }
 
+    private fun samePosting(existing: PendingTransactionEntity, incoming: PendingTransactionEntity): Boolean =
+        existing.detectedAmountPaise == incoming.detectedAmountPaise &&
+            postingDirection(existing.detectedType) == postingDirection(incoming.detectedType)
+
+    private fun samePosting(existing: TransactionEntity, incoming: PendingTransactionEntity): Boolean =
+        existing.amountPaise == incoming.detectedAmountPaise &&
+            postingDirection(existing.transactionType) == postingDirection(incoming.detectedType)
+
     companion object {
+        private fun postingDirection(type: TransactionType): String = when (type) {
+            TransactionType.INCOME, TransactionType.REFUND, TransactionType.UPI_LITE_REFUND,
+            TransactionType.UPI_LITE_REVERSAL -> "CREDIT"
+            TransactionType.EXPENSE, TransactionType.UPI_LITE_PAYMENT -> "DEBIT"
+            else -> type.name
+        }
         private val LOW_QUALITY_LABELS = setOf(
             "unknown", "na", "none", "null", "expense", "income", "bank",
             "hdfc", "hdfc bank", "upi transaction", "bank transaction",

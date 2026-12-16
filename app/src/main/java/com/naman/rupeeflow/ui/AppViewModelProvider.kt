@@ -166,7 +166,9 @@ object AppViewModelProvider {
             UpiPaymentViewModel(
                 transactionRepository = app.appContainer.transactionRepository,
                 categoryRepository = app.appContainer.categoryRepository,
-                upiPaymentReconciler = app.appContainer.upiPaymentReconciler
+                upiPaymentReconciler = app.appContainer.upiPaymentReconciler,
+                tagRepository = app.appContainer.tagRepository,
+                merchantPreferenceRepository = app.appContainer.merchantPreferenceRepository
             )
         }
     }

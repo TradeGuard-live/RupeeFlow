@@ -16,7 +16,7 @@ val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "ru
 data class UserPreferences(
     val themeMode: String = "PEACHY", // "PEACHY" (default), "LAVENDER", "MIDNIGHT_MOCHI", "DARK", "LIGHT", "SYSTEM"
     val biometricLockEnabled: Boolean = false,
-    val smsDetectionEnabled: Boolean = true,
+    val smsDetectionEnabled: Boolean = false,
     val notificationListenerEnabled: Boolean = false,
     val locationCaptureMode: LocationCaptureMode = LocationCaptureMode.OFF,
     val trustedSenders: Set<String> = setOf(
@@ -56,7 +56,8 @@ class UserPreferencesRepository(private val context: Context) {
     val userPreferencesFlow: Flow<UserPreferences> = context.dataStore.data
         .catch { exception ->
             if (exception is IOException) {
-                emit(emptyPreferences())
+                // A storage failure must never be interpreted as disabling an existing lock.
+                emit(preferencesOf(PreferencesKeys.BIOMETRIC_LOCK to true))
             } else {
                 throw exception
             }
@@ -73,7 +74,7 @@ class UserPreferencesRepository(private val context: Context) {
             UserPreferences(
                 themeMode = preferences[PreferencesKeys.THEME_MODE] ?: "PEACHY",
                 biometricLockEnabled = preferences[PreferencesKeys.BIOMETRIC_LOCK] ?: false,
-                smsDetectionEnabled = preferences[PreferencesKeys.SMS_DETECTION] ?: true,
+                smsDetectionEnabled = preferences[PreferencesKeys.SMS_DETECTION] ?: false,
                 notificationListenerEnabled = preferences[PreferencesKeys.NOTIFICATION_LISTENER] ?: false,
                 locationCaptureMode = locMode,
                 trustedSenders = preferences[PreferencesKeys.TRUSTED_SENDERS] ?: setOf(

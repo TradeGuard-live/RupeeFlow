@@ -89,7 +89,7 @@ class PendingAttachmentManager(
         _errorMessage.value = savedError
         _state.value = savedState
 
-        Log.d(TAG, "Restored state: state=$savedState, cameraPath=$savedCameraPath, uri=$savedUriStr, inFlight=$isExternalActivityInFlight")
+        Log.d(TAG, "Restored attachment state: state=$savedState, inFlight=$isExternalActivityInFlight")
     }
 
     private fun persistState(
@@ -141,7 +141,7 @@ class PendingAttachmentManager(
             inFlight = true
         )
 
-        Log.d(TAG, "prepareCameraCapture: tempFile=${tempFile.absolutePath}, uri=$contentUri")
+        Log.d(TAG, "Camera capture prepared")
         return contentUri
     }
 
@@ -215,7 +215,7 @@ class PendingAttachmentManager(
 
     // ✅ Handle result from system document/image picker
     fun onPickerResult(appContext: Context = context, uri: Uri?, isAppLocked: Boolean) {
-        Log.d(TAG, "onPickerResult: uri=$uri, isAppLocked=$isAppLocked")
+        Log.d(TAG, "Picker result received, isAppLocked=$isAppLocked")
         isExternalActivityInFlight = false
         prefs.edit().putBoolean(KEY_EXTERNAL_IN_FLIGHT, false).apply()
 
@@ -319,7 +319,7 @@ class PendingAttachmentManager(
                     processedPath = savedPath
                 )
             } else {
-                Log.e(TAG, "Failed to process picker document from $uri")
+                Log.e(TAG, "Failed to process picker document")
                 persistState(
                     operationState = AttachmentOperationState.ERROR,
                     uri = null,

@@ -8,12 +8,15 @@ RupeeFlow ("we", "our", or "the application") is committed to protecting user pr
 
 ---
 
-### 1. Zero Cloud Transmission & Offline Operation
+### 1. Local storage and optional network features
 
-RupeeFlow is a **local-first, 100% offline personal finance application**.
+RupeeFlow is a **local-first, personal finance application with optional Gmail synchronization**.
 - We do not operate remote servers, user databases, or cloud accounts.
 - Your financial transactions, friends, groups, settlements, and preferences are stored exclusively on your device within an isolated SQLite database.
-- We do not transmit, sell, rent, or share your data with any third party.
+- Optional Gmail sync connects to Google with read-only OAuth authorization. Google manages authentication tokens; the selected account address and sync progress are stored locally.
+- Payment links expose recipient, amount, note and request ID to the chosen host and recipients. External UPI apps receive payment instructions.
+- System voice recognition may use the speech provider’s network services.
+- Local SQLite and attachments are protected by Android application isolation, but are not encrypted by an application-managed database key.
 
 ---
 
@@ -40,7 +43,7 @@ RupeeFlow requests only permissions strictly necessary for its features, with fu
 ### 3. Encrypted Backups
 
 RupeeFlow allows users to export and import backups:
-- Encrypted backups are protected using **PBKDF2 with HMAC-SHA256** (100,000 iterations) and **AES-256-GCM** authenticated encryption.
+- Encrypted backups are protected using **PBKDF2 with HMAC-SHA256** (600,000 iterations) and **AES-256-GCM** authenticated encryption.
 - Backup files are saved only to locations explicitly selected by the user via the Android Storage Access Framework (SAF).
 
 ---

@@ -21,7 +21,7 @@ interface FriendGroupDao {
     @Query("SELECT * FROM friend_groups WHERE id = :id")
     fun getGroupByIdFlow(id: Long): Flow<FriendGroupEntity?>
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Upsert
     suspend fun insertGroup(group: FriendGroupEntity): Long
 
     @Update

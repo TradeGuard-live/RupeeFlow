@@ -696,7 +696,7 @@ class TripCreationAndCollaborationTest {
         val testJson = """
             {
                 "appName": "RupeeFlow",
-                "version": 9,
+                "version": 5,
                 "exportedAt": 1731456000000,
                 "expense_groups": [
                     {

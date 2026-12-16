@@ -1,5 +1,7 @@
 package com.naman.rupeeflow.data.repository
 
+import androidx.room.withTransaction
+import com.naman.rupeeflow.data.local.RupeeFlowDatabase
 import com.naman.rupeeflow.data.local.dao.SavingsEntryDao
 import com.naman.rupeeflow.data.local.dao.SavingsGoalDao
 import com.naman.rupeeflow.data.local.entity.SavingsEntryEntity
@@ -69,8 +71,14 @@ interface SavingsGoalRepository {
 
 class SavingsGoalRepositoryImpl(
     private val savingsGoalDao: SavingsGoalDao,
-    private val savingsEntryDao: SavingsEntryDao
+    private val savingsEntryDao: SavingsEntryDao,
+    private val database: RupeeFlowDatabase
 ) : SavingsGoalRepository {
+
+    private suspend fun <T> mutate(block: suspend () -> T): T = withContext(Dispatchers.IO) {
+        database.withTransaction { block() }
+    }
+
 
     override fun getAllGoals(): Flow<List<SavingsGoal>> {
         return savingsGoalDao.getAllGoals().map { entities ->
@@ -112,7 +120,7 @@ class SavingsGoalRepositoryImpl(
         imageUri: String?,
         colorHex: String,
         priority: SavingsGoalPriority
-    ): Long = withContext(Dispatchers.IO) {
+    ): Long = mutate {
         require(name.isNotBlank()) { "Goal name cannot be blank" }
         require(targetAmountPaise > 0L) { "Target amount must be greater than zero" }
         val safeInitial = initialSavedAmountPaise.coerceAtLeast(0L)
@@ -154,11 +162,11 @@ class SavingsGoalRepositoryImpl(
         goalId
     }
 
-    override suspend fun updateGoal(goal: SavingsGoal) = withContext(Dispatchers.IO) {
+    override suspend fun updateGoal(goal: SavingsGoal) = mutate {
         require(goal.name.isNotBlank()) { "Goal name cannot be blank" }
         require(goal.targetAmountPaise > 0L) { "Target amount must be greater than zero" }
 
-        val existing = savingsGoalDao.getGoalById(goal.id) ?: return@withContext
+        val existing = savingsGoalDao.getGoalById(goal.id) ?: return@mutate
         val updatedStatus = if (existing.currentSavedPaise >= goal.targetAmountPaise && goal.status == SavingsGoalStatus.ACTIVE) {
             SavingsGoalStatus.COMPLETED
         } else {
@@ -181,11 +189,11 @@ class SavingsGoalRepositoryImpl(
         )
     }
 
-    override suspend fun deleteGoal(goalId: Long) = withContext(Dispatchers.IO) {
+    override suspend fun deleteGoal(goalId: Long) = mutate {
         savingsGoalDao.deleteGoalById(goalId)
     }
 
-    override suspend fun setGoalStatus(goalId: Long, status: SavingsGoalStatus) = withContext(Dispatchers.IO) {
+    override suspend fun setGoalStatus(goalId: Long, status: SavingsGoalStatus) = mutate {
         savingsGoalDao.updateGoalStatus(goalId, status)
     }
 
@@ -196,7 +204,7 @@ class SavingsGoalRepositoryImpl(
         description: String,
         paymentMethod: String?,
         note: String?
-    ): Long = withContext(Dispatchers.IO) {
+    ): Long = mutate {
         require(amountPaise > 0L) { "Deposit amount must be greater than zero" }
         require(description.isNotBlank()) { "Deposit description is required" }
 
@@ -218,7 +226,7 @@ class SavingsGoalRepositoryImpl(
         val entryId = savingsEntryDao.insertEntry(entry)
 
         // Safe arithmetic update
-        val newBalance = SafeMath.safeAdd(goal.currentSavedPaise, amountPaise)
+        val newBalance = Math.addExact(goal.currentSavedPaise, amountPaise)
         val newStatus = if (newBalance >= goal.targetAmountPaise && goal.status == SavingsGoalStatus.ACTIVE) {
             SavingsGoalStatus.COMPLETED
         } else {
@@ -243,7 +251,7 @@ class SavingsGoalRepositoryImpl(
         description: String,
         paymentMethod: String?,
         note: String?
-    ): Long = withContext(Dispatchers.IO) {
+    ): Long = mutate {
         require(amountPaise > 0L) { "Withdrawal amount must be greater than zero" }
         require(description.isNotBlank()) { "Withdrawal description is required" }
 
@@ -286,11 +294,11 @@ class SavingsGoalRepositoryImpl(
         entryId
     }
 
-    override suspend fun updateEntry(entry: SavingsEntry) = withContext(Dispatchers.IO) {
+    override suspend fun updateEntry(entry: SavingsEntry) = mutate {
         require(entry.amountPaise > 0L) { "Amount must be greater than zero" }
         require(entry.description.isNotBlank()) { "Description is required" }
 
-        val existing = savingsEntryDao.getEntryById(entry.id) ?: return@withContext
+        val existing = savingsEntryDao.getEntryById(entry.id) ?: return@mutate
         savingsEntryDao.updateEntry(
             existing.copy(
                 amountPaise = entry.amountPaise,
@@ -301,12 +309,15 @@ class SavingsGoalRepositoryImpl(
                 note = entry.note?.trim()?.ifBlank { null }
             )
         )
-        reconcileGoalBalance(entry.goalId)
+        require(entry.goalId == existing.goalId) { "Entry cannot move between savings goals" }
+        reconcileGoalBalance(existing.goalId)
     }
 
-    override suspend fun deleteEntry(entryId: Long, goalId: Long) = withContext(Dispatchers.IO) {
+    override suspend fun deleteEntry(entryId: Long, goalId: Long) = mutate {
+        val existing = savingsEntryDao.getEntryById(entryId) ?: return@mutate
+        require(existing.goalId == goalId) { "Entry belongs to a different savings goal" }
         savingsEntryDao.deleteEntryById(entryId)
-        reconcileGoalBalance(goalId)
+        reconcileGoalBalance(existing.goalId)
     }
 
     override fun getEntriesForGoal(goalId: Long): Flow<List<SavingsEntry>> {
@@ -399,8 +410,8 @@ class SavingsGoalRepositoryImpl(
         }.flowOn(Dispatchers.IO)
     }
 
-    override suspend fun reconcileGoalBalance(goalId: Long) = withContext(Dispatchers.IO) {
-        val goal = savingsGoalDao.getGoalById(goalId) ?: return@withContext
+    override suspend fun reconcileGoalBalance(goalId: Long) = mutate {
+        val goal = savingsGoalDao.getGoalById(goalId) ?: return@mutate
         val entries = savingsEntryDao.getEntriesForGoalList(goalId)
 
         var reconciledBalance = 0L

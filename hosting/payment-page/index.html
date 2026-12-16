@@ -3,6 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="referrer" content="no-referrer" />
   <title>RupeeFlow UPI Payment Request</title>
   <style>
     :root {
@@ -64,7 +65,7 @@
         3. Choose <em>Pay to UPI ID</em> and pay the exact amount shown above.
       </div>
       <p class="hint">
-        RupeeFlow does not verify payments when this page opens. Payment settles only after independent bank SMS/email confirmation.
+        Confirm the recipient and amount with the sender. This link does not authenticate its sender. RupeeFlow does not verify payments when this page opens. Payment settles only after independent bank SMS/email confirmation.
       </p>
     </div>
   </main>
@@ -80,7 +81,8 @@
       const tn = (params.get("tn") || "").trim();
       const title = (params.get("title") || tn || "UPI Payment Request").trim();
       const desc = (params.get("desc") || tn || "").trim();
-      const exp = Number(params.get("exp") || "0");
+      const expRaw = params.get("exp");
+      const exp = expRaw === null ? null : Number(expRaw);
 
       const errorBox = document.getElementById("errorBox");
       const content = document.getElementById("content");
@@ -93,16 +95,23 @@
         errorBox.textContent = msg;
       }
 
-      if (!ridRegex.test(rid) || !vpaRegex.test(pa) || cu !== "INR" || !(Number(am) > 0)) {
+      const allowed = new Set(["rid", "pa", "pn", "am", "cu", "tn", "title", "desc", "exp"]);
+      const invalidParams = [...params.keys()].some(k => !allowed.has(k) || params.getAll(k).length !== 1);
+      const validAmount = /^[0-9]{1,17}(\.[0-9]{1,2})?$/.test(am);
+      const parts = am.split(".");
+      const paise = validAmount ? BigInt(parts[0]) * 100n + BigInt((parts[1] || "").padEnd(2, "0")) : 0n;
+      if (invalidParams || !ridRegex.test(rid) || !vpaRegex.test(pa) || cu !== "INR" ||
+          paise <= 0n || paise > 9223372036854775807n ||
+          (expRaw !== null && (!/^[0-9]+$/.test(expRaw) || !Number.isSafeInteger(exp) || exp <= 0))) {
         showError("This payment link is invalid or incomplete.");
         return;
       }
-      if (exp > 0 && Date.now() > exp) {
+      if (exp > 0 && Date.now() >= exp) {
         showError("This payment request link has expired. Ask the sender for a fresh RupeeFlow link.");
         return;
       }
 
-      const formattedAm = Number(am).toFixed(2);
+      const formattedAm = (paise / 100n).toString() + "." + (paise % 100n).toString().padStart(2, "0");
       document.getElementById("title").textContent = title;
       document.getElementById("description").textContent = desc || "Standard UPI Payment";
       document.getElementById("amountDisplay").textContent = "₹" + formattedAm;
