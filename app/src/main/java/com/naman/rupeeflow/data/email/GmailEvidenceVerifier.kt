@@ -14,8 +14,8 @@ internal object GmailEvidenceVerifier {
             ?.lowercase(Locale.ROOT) ?: return false
         if (!result.trimStart().startsWith("mx.google.com;")) return false
         return result.split(';').any { clause ->
-            Regex("\\bdmarc=pass\\b").containsMatchIn(clause) &&
-                Regex("\\bheader\\.from=([a-z0-9.-]+)").find(clause)?.groupValues?.get(1) == domain
+            Regex("(?:^|\\s)dmarc=pass(?=\\s|$)").containsMatchIn(clause) &&
+                Regex("(?:^|\\s)header\\.from=([^\\s()]+)").find(clause)?.groupValues?.get(1) == domain
         }
     }
 }

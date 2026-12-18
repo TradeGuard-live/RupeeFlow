@@ -352,6 +352,7 @@ class BackupRestoreRepository(
             if (root.optInt("version", 1) >= 6 && root.optString("format") != DatabaseBackupCodec.FORMAT) {
                 return@withContext false
             }
+            BackupDomainValidation.validate(root)
         } catch (_: Exception) {
             return@withContext false
         }

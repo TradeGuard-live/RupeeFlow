@@ -59,6 +59,7 @@ internal object DatabaseBackupCodec {
     }
 
     fun restore(db: SupportSQLiteDatabase, root: JSONObject, resolve: (String?) -> String?) {
+        BackupDomainValidation.validate(root)
         require(root.getInt("schemaVersion") == db.version) { "Unsupported database snapshot schema" }
         // Reject incomplete snapshots rather than silently dropping a newer feature's data.
         for (table in tables) require(root.optJSONArray(table) != null) { "Missing backup table: $table" }
@@ -95,6 +96,8 @@ internal object DatabaseBackupCodec {
                         "INTEGER" -> {
                             val number = if (value is Boolean) { if (value) 1L else 0L }
                                 else (value as? Number)?.toString()?.toLongOrNull() ?: error("Invalid integer")
+                            if (column.name in booleanColumns) require(number == 0L || number == 1L) { "Invalid boolean" }
+                            if (value is Boolean) require(column.name in booleanColumns) { "Boolean used as a number" }
                             if (column.primaryKey) require(number > 0L) { "Invalid record identity" }
                             if (column.name.endsWith("Paise")) require(number >= 0L) { "Negative monetary value" }
                             values.put(column.name, number)
