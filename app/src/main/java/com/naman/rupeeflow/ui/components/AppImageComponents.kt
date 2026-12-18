@@ -3,7 +3,6 @@ package com.naman.rupeeflow.ui.components
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -65,10 +64,9 @@ fun rememberBitmapFromPath(path: String?): ImageBitmap? {
             try {
                 val file = File(path)
                 if (file.exists() && file.length() > 0) {
-                    val opts = BitmapFactory.Options().apply {
-                        inPreferredConfig = Bitmap.Config.RGB_565
-                    }
-                    BitmapFactory.decodeFile(file.absolutePath, opts)?.asImageBitmap()
+                    com.naman.rupeeflow.data.local.BoundedImageDecoder.decode(1920) {
+                        file.inputStream()
+                    }?.asImageBitmap()
                 } else null
             } catch (_: Exception) {
                 null

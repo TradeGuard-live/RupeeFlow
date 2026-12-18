@@ -2,15 +2,14 @@ package com.naman.rupeeflow.data.local
 
 import android.content.Context
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.graphics.Matrix
 import android.net.Uri
 import android.media.ExifInterface
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
-import java.io.FileOutputStream
 import java.io.InputStream
+import java.io.FileOutputStream
 import java.util.UUID
 
 object ImageStorageManager {
@@ -172,9 +171,9 @@ object ImageStorageManager {
             val fileName = "${prefix}_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(8)}.jpg"
             val destFile = File(dir, fileName)
 
-            val inputStream: InputStream? = context.contentResolver.openInputStream(sourceUri)
-            val originalBitmap = BitmapFactory.decodeStream(inputStream) ?: return null
-            inputStream?.close()
+            val originalBitmap = BoundedImageDecoder.decode(maxDimension) {
+                context.contentResolver.openInputStream(sourceUri)
+            } ?: return null
 
             // Correct orientation if EXIF metadata contains rotation
             val orientedBitmap = fixExifOrientation(context, sourceUri, originalBitmap)
