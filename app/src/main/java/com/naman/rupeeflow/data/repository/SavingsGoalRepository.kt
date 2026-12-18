@@ -414,14 +414,20 @@ class SavingsGoalRepositoryImpl(
         val goal = savingsGoalDao.getGoalById(goalId) ?: return@mutate
         val entries = savingsEntryDao.getEntriesForGoalList(goalId)
 
-        var reconciledBalance = 0L
-        for (e in entries) {
-            reconciledBalance = when (e.entryType) {
-                SavingsEntryType.DEPOSIT -> SafeMath.safeAdd(reconciledBalance, e.amountPaise)
-                SavingsEntryType.WITHDRAWAL -> SafeMath.safeSubtract(reconciledBalance, e.amountPaise)
+        // Sum exactly: DAO ordering must not change the balance through intermediate saturation.
+        val exactBalance = entries.fold(java.math.BigInteger.ZERO) { balance, entry ->
+            require(entry.amountPaise > 0L) { "Savings entries must be positive" }
+            val amount = java.math.BigInteger.valueOf(entry.amountPaise)
+            when (entry.entryType) {
+                SavingsEntryType.DEPOSIT -> balance + amount
+                SavingsEntryType.WITHDRAWAL -> balance - amount
             }
         }
-        reconciledBalance = reconciledBalance.coerceAtLeast(0L)
+        require(exactBalance.signum() >= 0) { "Change would overdraw savings" }
+        if (exactBalance > java.math.BigInteger.valueOf(Long.MAX_VALUE)) {
+            throw ArithmeticException("Savings balance exceeds supported range")
+        }
+        val reconciledBalance = exactBalance.toLong()
 
         val updatedStatus = if (reconciledBalance >= goal.targetAmountPaise && goal.targetAmountPaise > 0L && goal.status == SavingsGoalStatus.ACTIVE) {
             SavingsGoalStatus.COMPLETED

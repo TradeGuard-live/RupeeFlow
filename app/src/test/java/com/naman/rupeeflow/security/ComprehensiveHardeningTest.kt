@@ -194,4 +194,132 @@ class ComprehensiveHardeningTest {
         assertEquals(GmailSyncPolicy.Failure.RETRY, GmailSyncPolicy.classify(503))
         assertEquals(GmailSyncPolicy.Failure.PERMANENT, GmailSyncPolicy.classify(404))
     }
+    @Test fun invalidSnapshotTransactionStateCannotBecomeActive() = runBlocking {
+        db.transactionDao().insertTransactionEntity(TransactionEntity(title = "Cafe", amountPaise = 10000,
+            categoryId = 1, transactionDate = 1))
+        val root = JSONObject(backup.exportToJson())
+        root.getJSONArray("categories").getJSONObject(0).put("name", "Changed")
+        root.getJSONArray("transactions").getJSONObject(0).put("transactionStatus", "CORRUPTED")
+        assertFalse(backup.restoreFromJson(root.toString()))
+        assertEquals("Food", db.categoryDao().getCategoryById(1)!!.name)
+    }
+
+    @Test fun invalidPaymentStateCannotBecomeSuccessful() = runBlocking {
+        db.paymentRequestDao().upsert(PaymentRequestEntity(requestId = "rf_abcdefghijklmnop", receiverName = "Alice",
+            receiverUpiId = "alice@upi", amountPaise = 10000, title = "Lunch", paymentUrl = validLink()))
+        val root = JSONObject(backup.exportToJson())
+        root.getJSONArray("payment_requests").getJSONObject(0).put("status", "SUCESS")
+        assertFalse(backup.restoreFromJson(root.toString()))
+        assertEquals(SettlementPaymentStatus.CREATED, db.paymentRequestDao().getByRequestId("rf_abcdefghijklmnop")!!.status)
+    }
+
+    @Test fun invalidLegacySavingsDirectionIsRejected() = runBlocking {
+        val id = savings.createGoal("Emergency", 100000, 500)
+        val root = JSONObject(backup.exportToJson()).put("version", 5)
+        root.remove("format")
+        root.getJSONArray("savings_entries").getJSONObject(0).put("entryType", "WITHDRAWL")
+        assertFalse(backup.restoreFromJson(root.toString()))
+        assertEquals(500L, savings.getGoalByIdSync(id)!!.currentSavedPaise)
+    }
+
+    @Test fun invalidSnapshotBooleanRollsBackAllChanges() = runBlocking {
+        val root = JSONObject(backup.exportToJson())
+        root.getJSONArray("categories").getJSONObject(0).put("isDefault", 2).put("name", "Changed")
+        assertFalse(backup.restoreFromJson(root.toString()))
+        assertEquals("Food", db.categoryDao().getCategoryById(1)!!.name)
+    }
+
+    @Test fun deletingSpentDepositRollsBackHistoryAndBalance() = runBlocking {
+        val id = savings.createGoal("Emergency", 100000, 500)
+        val deposit = savings.getEntriesForGoalList(id).single()
+        savings.withdraw(id, 400, 1, "Withdrawal")
+        try { savings.deleteEntry(deposit.id, id); fail("Cannot delete a spent deposit") }
+        catch (_: IllegalArgumentException) { }
+        assertEquals(100L, savings.getGoalByIdSync(id)!!.currentSavedPaise)
+        assertEquals(2, savings.getEntriesForGoalList(id).size)
+    }
+
+    @Test fun editingDepositBeyondLongRangeRollsBack() = runBlocking {
+        val id = savings.createGoal("Emergency", Long.MAX_VALUE, 500)
+        savings.addDeposit(id, 100, 1, "Second")
+        val entry = savings.getEntriesForGoalList(id).first()
+        try { savings.updateEntry(entry.copy(amountPaise = Long.MAX_VALUE)); fail("Overflow must fail") }
+        catch (_: ArithmeticException) { }
+        assertEquals(600L, savings.getGoalByIdSync(id)!!.currentSavedPaise)
+        assertEquals(600L, savings.getEntriesForGoalList(id).sumOf { it.amountPaise })
+    }
+
+    @Test fun trustedEvidenceAfterPreviewReconcilesOneLedgerAndOneAuditRow() = runBlocking {
+        val gate = TransactionIngestionCoordinator(db)
+        val incoming = detection()
+        val id = db.transactionDao().insertTransactionEntity(TransactionEntity(title = "Cafe", amountPaise = 10000,
+            categoryId = 1, transactionDate = incoming.timestamp, transactionStatus = TransactionStatus.PENDING,
+            upiReferenceNumber = incoming.upiReferenceNumber))
+        gate.ingestDetectedTransaction(incoming.copy(source = TransactionSource.NOTIFICATION, locationLabel = "Preserved location"), allowAutomaticReconciliation = false)
+        val reconciler = UpiPaymentReconciler(TransactionRepositoryImpl(db.transactionDao(), db.categoryDao(), db.friendDao()))
+        val outcome = gate.ingestDetectedTransaction(incoming, "trusted-message", upiPaymentReconciler = reconciler)
+        assertTrue(outcome is com.naman.rupeeflow.data.email.IngestionOutcome.ReconciledUpiPayment)
+        assertEquals(id, (outcome as com.naman.rupeeflow.data.email.IngestionOutcome.ReconciledUpiPayment).transactionId)
+        val rows = db.pendingTransactionDao().getAllDetectedTransactionsList()
+        assertEquals(1, rows.size)
+        assertEquals(PendingStatus.RESOLVED, rows.single().status)
+        assertEquals("Preserved location", rows.single().locationLabel)
+        gate.ingestDetectedTransaction(incoming.copy(source = TransactionSource.EMAIL), "other-message", upiPaymentReconciler = reconciler)
+        assertEquals(1, db.pendingTransactionDao().getAllDetectedTransactionsList().size)
+        assertEquals(TransactionStatus.ACTIVE, db.transactionDao().findByUpiReferenceNumber(incoming.upiReferenceNumber!!)!!.transactionStatus)
+    }
+
+    @Test fun terminalPreviewCannotTriggerAnotherReconciliation() = runBlocking {
+        val gate = TransactionIngestionCoordinator(db)
+        val id = gate.insertIfNew(detection())!!
+        val mustNotRun = mock(UpiPaymentReconciler::class.java) { throw AssertionError("Terminal record must not reconcile") }
+        for (status in listOf(PendingStatus.IGNORED, PendingStatus.RESOLVED)) {
+            db.pendingTransactionDao().updateStatus(id, status)
+            gate.ingestDetectedTransaction(detection(), upiPaymentReconciler = mustNotRun)
+            assertEquals(status, db.pendingTransactionDao().getById(id)!!.status)
+        }
+    }
+
+    @Test fun untrustedRepeatCannotUpgradePreview() = runBlocking {
+        val gate = TransactionIngestionCoordinator(db)
+        gate.insertIfNew(detection())
+        val mustNotRun = mock(UpiPaymentReconciler::class.java) { throw AssertionError("Untrusted evidence must not reconcile") }
+        gate.ingestDetectedTransaction(detection(), upiPaymentReconciler = mustNotRun, allowAutomaticReconciliation = false)
+        assertEquals(PendingStatus.PENDING, db.pendingTransactionDao().getAllDetectedTransactionsList().single().status)
+    }
+
+    @Test fun previewUpgradeFailurePreservesRetryAndOriginalRow() = runBlocking {
+        val gate = TransactionIngestionCoordinator(db)
+        val id = gate.insertIfNew(detection())!!
+        val broken = mock(UpiPaymentReconciler::class.java) { throw IllegalStateException("Storage failure") }
+        repeat(2) {
+            try {
+                gate.ingestDetectedTransaction(detection(), "retry-upgrade", upiPaymentReconciler = broken)
+                fail("Failure must propagate on each retry")
+            } catch (_: IllegalStateException) { }
+        }
+        assertEquals(PendingStatus.PENDING, db.pendingTransactionDao().getById(id)!!.status)
+        assertEquals(1, db.pendingTransactionDao().getAllDetectedTransactionsList().size)
+    }
+
+    @Test fun ambiguousPreviewsCannotAutoReconcile() = runBlocking {
+        val gate = TransactionIngestionCoordinator(db)
+        gate.insertIfNew(detection())
+        db.pendingTransactionDao().insert(detection())
+        val mustNotRun = mock(UpiPaymentReconciler::class.java) { throw AssertionError("Ambiguous previews must not reconcile") }
+        gate.ingestDetectedTransaction(detection(), upiPaymentReconciler = mustNotRun)
+        assertTrue(db.pendingTransactionDao().getAllDetectedTransactionsList().all { it.status == PendingStatus.PENDING })
+    }
+
+    @Test fun activeLedgerPostingPreventsPreviewReconciliation() = runBlocking {
+        val gate = TransactionIngestionCoordinator(db)
+        val incoming = detection()
+        gate.insertIfNew(incoming)
+        db.transactionDao().insertTransactionEntity(TransactionEntity(title = "Cafe", amountPaise = 10000,
+            categoryId = 1, transactionDate = incoming.timestamp, upiReferenceNumber = incoming.upiReferenceNumber))
+        val mustNotRun = mock(UpiPaymentReconciler::class.java) { throw AssertionError("Existing ledger posting must not reconcile again") }
+        gate.ingestDetectedTransaction(incoming, upiPaymentReconciler = mustNotRun)
+        assertEquals(1, db.pendingTransactionDao().getAllDetectedTransactionsList().size)
+    }
+
 }
