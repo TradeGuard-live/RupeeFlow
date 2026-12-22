@@ -16,7 +16,7 @@ RupeeFlow is an Android personal-finance application for tracking income, expens
 
 The single `app` module uses Kotlin, Jetpack Compose, ViewModels, coroutines/Flow, Room, DataStore and WorkManager. `AppContainer` wires repositories and services. Financial models and matching logic live under `domain`; Android integrations live under `data`, `upi`, `security` and `widget`.
 
-Room schema 20 stores transactions, categories, tags and tag assignments; friends/groups, participants and item allocations; settlements/payment requests; pending detections and ingestion keys; savings goals/entries; report drafts and input history. Historical schema exports are in `app/schemas`; preserve them when adding migrations. Preferences are stored separately in DataStore. Monetary records use integer paise.
+Room schema 21 stores transactions, categories, tags and tag assignments; friends/groups, participants and item allocations; settlements/payment requests; pending detections and ingestion keys; savings goals/entries; report drafts and input history. Schema 21 adds account-scoped shared-group cache/outbox, conflict, identity-mapping and migration tables. Historical schema exports are in `app/schemas`; preserve them when adding migrations. Preferences are stored separately in DataStore. Monetary records use integer paise.
 
 Detection follows receiver/worker → parser → `TransactionIngestionCoordinator` → pending review or evidence-based reconciliation → repository/Room → reactive UI. Amount/direction-scoped reference keys and message identifiers prevent repeated ingestion. Ambiguous detections require review. A UPI callback or opened payment link is not proof of payment. Trusted evidence can upgrade one unresolved preview; ambiguous, terminal or old matches remain subject to review. See the audit report for remaining limits.
 
@@ -80,3 +80,15 @@ Check that artifacts are signed with the intended certificate before distributio
 ## Audit status
 
 See [post-hardening audit](docs/audit/POST_HARDENING_AUDIT.md), [previous implementation evidence](docs/audit/IMPLEMENTATION_REPORT.md) and [prior findings](docs/audit/COMPREHENSIVE_AUDIT.md). Passing automated checks does not establish perfect security or completion of device acceptance testing.
+
+## Cloud shared groups (feature implementation)
+
+SplitPro now includes an optional shared-group flow backed by Firebase Auth and Firestore,
+with persistent offline drafts, version conflicts, guest invitations and verified local migration.
+Existing offline groups remain usable without sign-in. Cloud configuration is optional for builds.
+
+See [the implementation record and release gates](docs/SHARED_GROUP_IMPLEMENTATION.md) for
+Firebase Spark/emulator setup, permissions, data isolation, migration behavior and test evidence.
+Native SwiftUI source is under [iosApp](iosApp/README.md); it has **not** been built or tested with
+macOS/Xcode here. Production provider/domain configuration and cross-device acceptance testing
+are still required. Nothing has been deployed to Firebase by this implementation.

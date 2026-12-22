@@ -31,12 +31,14 @@ service cloud.firestore {
   function expense(g, d) {
     let shares = d.sharesPaise.concat([0,0,0,0,0,0,0,0,0,0]);
     let members = group(g).memberIds;
+    let ids = d.participantIds.concat(['_','_','_','_','_','_','_','_','_','_']);
     return d.keys().hasOnly(['schemaVersion','creatorUid','payerId','title','amountPaise','participantIds','sharesPaise','kind','state','occurredAt','version','deleted','operationId','updatedAt'])
       && envelope(d) && text(d.title,200) && d.amountPaise is int && d.amountPaise > 0 && d.amountPaise <= 9000000000000
       && id(d.payerId) && d.payerId in members && d.participantIds is list && d.sharesPaise is list
       && d.participantIds.size() >= 1 && d.participantIds.size() <= 10
       && d.participantIds.size() == d.sharesPaise.size() && d.participantIds.toSet().size() == d.participantIds.size()
       && d.participantIds.toSet().hasOnly(members)
+      && id(ids[0]) && id(ids[1]) && id(ids[2]) && id(ids[3]) && id(ids[4]) && id(ids[5]) && id(ids[6]) && id(ids[7]) && id(ids[8]) && id(ids[9])
       && validShare(shares[0]) && validShare(shares[1]) && validShare(shares[2]) && validShare(shares[3]) && validShare(shares[4])
       && validShare(shares[5]) && validShare(shares[6]) && validShare(shares[7]) && validShare(shares[8]) && validShare(shares[9])
       && shares[0]+shares[1]+shares[2]+shares[3]+shares[4]+shares[5]+shares[6]+shares[7]+shares[8]+shares[9] == d.amountPaise
@@ -110,11 +112,17 @@ service cloud.firestore {
         && (leader(g) || (resource.data.creatorUid == request.auth.uid && request.resource.data.payerId == membership(g,request.auth.uid).memberId))
         && receipt(g,'settlements',s,request.resource.data);
     }
+    match /imports/{id} {
+      allow read: if participant(g);
+      allow create: if leader(g) && request.resource.data.keys().hasOnly(['schemaVersion','sourceId','sourceKind','payload'])
+        && request.resource.data.schemaVersion == 1 && text(request.resource.data.sourceId,128)
+        && request.resource.data.sourceKind in ['expense','settlement'] && request.resource.data.payload is string && request.resource.data.payload.size() <= 100000;
+    }
     match /history/{id} {
       allow read: if participant(g);
-      allow create: if leader(g) && request.resource.data.keys().hasOnly(['schemaVersion','sourceId','kind','description','occurredAt'])
+      allow create: if leader(g) && request.resource.data.keys().hasOnly(['schemaVersion','sourceId','kind','description','actorName','occurredAt'])
         && request.resource.data.schemaVersion == 1 && text(request.resource.data.sourceId,128) && text(request.resource.data.kind,100)
-        && request.resource.data.description is string && request.resource.data.description.size() <= 1000 && request.resource.data.occurredAt is int;
+        && text(request.resource.data.actorName,100) && request.resource.data.description is string && request.resource.data.description.size() <= 1000 && request.resource.data.occurredAt is int;
     }
     match /activity/{op} {
       allow read: if participant(g);

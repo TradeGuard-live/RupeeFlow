@@ -8,7 +8,6 @@ const db=(uid,verified=true)=>uid?env.authenticatedContext(uid,{email_verified:v
 const token='a'.repeat(64);
 const group={schemaVersion:1,name:'Trip',groupType:'TRIP',syncMode:'SHARED',leaderUid:'leader',memberIds:['lead','member','guest'],archived:false,deleted:false,version:1,operationId:'create',updatedAt:Timestamp.now()};
 const expense=(overrides={})=>({schemaVersion:1,creatorUid:'member',payerId:'lead',title:'Dinner',amountPaise:101,participantIds:['lead','guest'],sharesPaise:[51,50],kind:'EXPENSE',state:'ACTIVE',occurredAt:100,version:1,deleted:false,operationId:'op1',updatedAt:serverTimestamp(),...overrides});
-const commit=(d,data,id='dinner',kind='expenses')=>{const b=writeBatch(d);b.set(doc(d,`groups/g/${kind}/${id}`),data);b.set(doc(d,`groups/g/activity/${data.operationId}`),{schemaVersion:1,actorUid:d._authCredentials.currentUser.uid,kind,recordId:id,version:data.version,createdAt:serverTimestamp()});return b.commit();};
 // Keep actor explicit: rules-unit-testing wraps SDK auth differently across versions.
 const write=(uid,data,id='dinner',kind='expenses')=>{const d=db(uid);const b=writeBatch(d);b.set(doc(d,`groups/g/${kind}/${id}`),data);b.set(doc(d,`groups/g/activity/${data.operationId}`),{schemaVersion:1,actorUid:uid,kind,recordId:id,version:data.version,createdAt:serverTimestamp()});return b.commit();};
 before(async()=>{env=await initializeTestEnvironment({projectId:'demo-rupeeflow',firestore:{rules:fs.readFileSync('firestore.rules','utf8'),host:'127.0.0.1',port:8080}});});
@@ -28,3 +27,36 @@ test('expired invitations and self approval are denied',async()=>{await assertFa
 test('settlement policy allows own payer and leader, denies third party',async()=>{const s={schemaVersion:1,creatorUid:'member',payerId:'member',receiverId:'guest',amountPaise:50,reversed:false,affectsLedger:true,occurredAt:1,version:1,deleted:false,operationId:'settle',updatedAt:serverTimestamp()};await assertFails(write('member',{...s,payerId:'lead'},'s','settlements'));await assertSucceeds(write('member',s,'s','settlements'));await assertSucceeds(write('leader',{...s,reversed:true,version:2,operationId:'reverse'},'s','settlements'));});
 test('account scopes and removed membership deny access',async()=>{await assertFails(getDocs(collection(db('other'),'memberships/member/groups')));const d=db('leader'),b=writeBatch(d);b.update(doc(d,'groups/g/members/member'),{active:false});b.update(doc(d,'memberships/member/groups/g'),{active:false});await assertSucceeds(b.commit());await assertFails(getDoc(doc(db('member'),'groups/g')));await assertFails(write('member',expense()));});
 test('bootstrap creates exactly one leader and reciprocal identity',async()=>{const d=db('newleader'),b=writeBatch(d);b.set(doc(d,'groups/new'),{...group,leaderUid:'newleader',memberIds:['one'],updatedAt:serverTimestamp()});b.set(doc(d,'groups/new/members/one'),{schemaVersion:1,name:'One',uid:'newleader',active:true,inviteToken:null});b.set(doc(d,'memberships/newleader/groups/new'),{schemaVersion:1,memberId:'one',active:true,inviteToken:null});await assertSucceeds(b.commit());});
+
+test('ten participants are validated including final share and invalid identifiers',async()=>{
+ const ids=Array.from({length:10},(_,i)=>`m${i}`);
+ await env.withSecurityRulesDisabled(async c=>updateDoc(doc(c.firestore(),'groups/g'),{memberIds:['lead',...ids]}));
+ await assertSucceeds(write('member',expense({amountPaise:10,participantIds:ids,sharesPaise:ids.map(()=>1)})));
+ await assertFails(write('member',expense({amountPaise:10,participantIds:ids,sharesPaise:[1,1,1,1,1,1,1,1,1,-1],operationId:'bad'}),'bad'));
+ await assertFails(write('member',expense({participantIds:[...ids,'lead'],sharesPaise:Array(11).fill(1),amountPaise:11,operationId:'eleven'}),'eleven'));
+});
+test('member leaves atomically; leader must transfer or delete first',async()=>{
+ const d=db('member'),b=writeBatch(d);b.update(doc(d,'groups/g/members/member'),{active:false});b.update(doc(d,'memberships/member/groups/g'),{active:false});await assertSucceeds(b.commit());
+ await assertFails(getDoc(doc(d,'groups/g')));
+ const l=db('leader');await assertSucceeds(updateDoc(doc(l,'groups/g'),{deleted:true,version:2,updatedAt:serverTimestamp()}));
+ const leave=writeBatch(l);leave.update(doc(l,'groups/g/members/lead'),{active:false});leave.update(doc(l,'memberships/leader/groups/g'),{active:false});await assertSucceeds(leave.commit());
+});
+test('duplicate account cannot claim a second permanent member identity',async()=>{
+ await setDoc(doc(db('leader'),`invitations/${token}`),invitation());
+ await setDoc(doc(db('member'),`invitations/${token}/claims/member`),{schemaVersion:1,uid:'member',status:'PENDING',createdAt:serverTimestamp()});
+ await assertFails(approve('member'));assert.equal((await getDoc(doc(db('member'),'memberships/member/groups/g'))).data().memberId,'member');
+});
+test('expired existing invitations cannot be claimed',async()=>{
+ await env.withSecurityRulesDisabled(c=>setDoc(doc(c.firestore(),`invitations/${token}`),{...invitation(),expiresAt:Timestamp.fromMillis(1)}));
+ await assertFails(setDoc(doc(db('newbie'),`invitations/${token}/claims/newbie`),{schemaVersion:1,uid:'newbie',status:'PENDING',createdAt:serverTimestamp()}));
+});
+test('privacy allowlist rejects unrelated content and financial creator impersonation',async()=>{
+ await assertFails(write('member',expense({rawBankMessage:'private'})));
+ await assertFails(write('member',expense({creatorUid:'leader'})));
+});
+test('operation receipt permits lost-ack detection after an intervening edit',async()=>{
+ await write('member',expense());await write('leader',expense({version:2,operationId:'next'}));
+ assert.equal((await getDoc(doc(db('member'),'groups/g/activity/op1'))).data().version,1);
+ await assertFails(write('member',expense()));
+ assert.equal((await getDoc(doc(db('member'),'groups/g/expenses/dinner'))).data().version,2);
+});

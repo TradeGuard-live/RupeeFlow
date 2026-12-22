@@ -171,6 +171,9 @@ android {
 
 dependencies {
     constraints {
+        implementation("com.google.protobuf:protobuf-javalite:3.25.5") {
+            because("Fix GHSA-735f-pc8j-v9w8 in the Firebase transitive dependency graph")
+        }
         implementation("com.google.guava:guava:33.7.2-android") {
             because("Fix GHSA-xxph-c9ww-hj94 in the resolved Gmail client dependency graph")
         }
