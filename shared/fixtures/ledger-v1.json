@@ -1,0 +1,409 @@
+[
+  {
+    "name": "guest-remainder",
+    "members": [
+      {
+        "id": "alice",
+        "name": "Alice",
+        "uid": "uid-alice",
+        "active": true
+      },
+      {
+        "id": "bob",
+        "name": "Bob",
+        "uid": "uid-bob",
+        "active": true
+      },
+      {
+        "id": "guest",
+        "name": "Guest",
+        "uid": null,
+        "active": true
+      }
+    ],
+    "expenses": [
+      {
+        "id": "dinner",
+        "creatorUid": "uid-bob",
+        "payerId": "alice",
+        "title": "Dinner",
+        "amountPaise": 101,
+        "participantIds": [
+          "alice",
+          "bob",
+          "guest"
+        ],
+        "sharesPaise": [
+          34,
+          34,
+          33
+        ],
+        "kind": "EXPENSE",
+        "state": "ACTIVE",
+        "occurredAt": 1,
+        "version": 1,
+        "deleted": false
+      }
+    ],
+    "settlements": [],
+    "balances": {
+      "alice": 67,
+      "bob": -34,
+      "guest": -33
+    },
+    "debts": [
+      {
+        "from": "bob",
+        "to": "alice",
+        "amountPaise": 34
+      },
+      {
+        "from": "guest",
+        "to": "alice",
+        "amountPaise": 33
+      }
+    ]
+  },
+  {
+    "name": "settled-partially",
+    "members": [
+      {
+        "id": "alice",
+        "name": "Alice",
+        "uid": "uid-alice",
+        "active": true
+      },
+      {
+        "id": "bob",
+        "name": "Bob",
+        "uid": "uid-bob",
+        "active": true
+      },
+      {
+        "id": "guest",
+        "name": "Guest",
+        "uid": null,
+        "active": true
+      }
+    ],
+    "expenses": [
+      {
+        "id": "dinner",
+        "creatorUid": "uid-bob",
+        "payerId": "alice",
+        "title": "Dinner",
+        "amountPaise": 101,
+        "participantIds": [
+          "alice",
+          "bob",
+          "guest"
+        ],
+        "sharesPaise": [
+          34,
+          34,
+          33
+        ],
+        "kind": "EXPENSE",
+        "state": "ACTIVE",
+        "occurredAt": 1,
+        "version": 1,
+        "deleted": false
+      }
+    ],
+    "settlements": [
+      {
+        "id": "paid",
+        "creatorUid": "uid-bob",
+        "payerId": "bob",
+        "receiverId": "alice",
+        "amountPaise": 20,
+        "reversed": false,
+        "affectsLedger": true,
+        "occurredAt": 2,
+        "version": 1,
+        "deleted": false
+      }
+    ],
+    "balances": {
+      "alice": 47,
+      "bob": -14,
+      "guest": -33
+    },
+    "debts": [
+      {
+        "from": "guest",
+        "to": "alice",
+        "amountPaise": 33
+      },
+      {
+        "from": "bob",
+        "to": "alice",
+        "amountPaise": 14
+      }
+    ]
+  },
+  {
+    "name": "reversed-settlement",
+    "members": [
+      {
+        "id": "alice",
+        "name": "Alice",
+        "uid": "uid-alice",
+        "active": true
+      },
+      {
+        "id": "bob",
+        "name": "Bob",
+        "uid": "uid-bob",
+        "active": true
+      },
+      {
+        "id": "guest",
+        "name": "Guest",
+        "uid": null,
+        "active": true
+      }
+    ],
+    "expenses": [
+      {
+        "id": "dinner",
+        "creatorUid": "uid-bob",
+        "payerId": "alice",
+        "title": "Dinner",
+        "amountPaise": 101,
+        "participantIds": [
+          "alice",
+          "bob",
+          "guest"
+        ],
+        "sharesPaise": [
+          34,
+          34,
+          33
+        ],
+        "kind": "EXPENSE",
+        "state": "ACTIVE",
+        "occurredAt": 1,
+        "version": 1,
+        "deleted": false
+      }
+    ],
+    "settlements": [
+      {
+        "id": "paid",
+        "creatorUid": "uid-bob",
+        "payerId": "bob",
+        "receiverId": "alice",
+        "amountPaise": 20,
+        "reversed": true,
+        "affectsLedger": true,
+        "occurredAt": 2,
+        "version": 1,
+        "deleted": false
+      }
+    ],
+    "balances": {
+      "alice": 67,
+      "bob": -34,
+      "guest": -33
+    },
+    "debts": [
+      {
+        "from": "bob",
+        "to": "alice",
+        "amountPaise": 34
+      },
+      {
+        "from": "guest",
+        "to": "alice",
+        "amountPaise": 33
+      }
+    ]
+  },
+  {
+    "name": "deleted-expense",
+    "members": [
+      {
+        "id": "alice",
+        "name": "Alice",
+        "uid": "uid-alice",
+        "active": true
+      },
+      {
+        "id": "bob",
+        "name": "Bob",
+        "uid": "uid-bob",
+        "active": true
+      },
+      {
+        "id": "guest",
+        "name": "Guest",
+        "uid": null,
+        "active": true
+      }
+    ],
+    "expenses": [
+      {
+        "id": "dinner",
+        "creatorUid": "uid-bob",
+        "payerId": "alice",
+        "title": "Dinner",
+        "amountPaise": 101,
+        "participantIds": [
+          "alice",
+          "bob",
+          "guest"
+        ],
+        "sharesPaise": [
+          34,
+          34,
+          33
+        ],
+        "kind": "EXPENSE",
+        "state": "ACTIVE",
+        "occurredAt": 1,
+        "version": 1,
+        "deleted": true
+      }
+    ],
+    "settlements": [],
+    "balances": {
+      "alice": 0,
+      "bob": 0,
+      "guest": 0
+    },
+    "debts": []
+  },
+  {
+    "name": "refund",
+    "members": [
+      {
+        "id": "alice",
+        "name": "Alice",
+        "uid": "uid-alice",
+        "active": true
+      },
+      {
+        "id": "bob",
+        "name": "Bob",
+        "uid": "uid-bob",
+        "active": true
+      },
+      {
+        "id": "guest",
+        "name": "Guest",
+        "uid": null,
+        "active": true
+      }
+    ],
+    "expenses": [
+      {
+        "id": "dinner",
+        "creatorUid": "uid-bob",
+        "payerId": "alice",
+        "title": "Dinner",
+        "amountPaise": 101,
+        "participantIds": [
+          "alice",
+          "bob",
+          "guest"
+        ],
+        "sharesPaise": [
+          34,
+          34,
+          33
+        ],
+        "kind": "REFUND",
+        "state": "ACTIVE",
+        "occurredAt": 1,
+        "version": 1,
+        "deleted": false
+      }
+    ],
+    "settlements": [],
+    "balances": {
+      "alice": -67,
+      "bob": 34,
+      "guest": 33
+    },
+    "debts": [
+      {
+        "from": "alice",
+        "to": "bob",
+        "amountPaise": 34
+      },
+      {
+        "from": "alice",
+        "to": "guest",
+        "amountPaise": 33
+      }
+    ]
+  },
+  {
+    "name": "pending-upi",
+    "members": [
+      {
+        "id": "alice",
+        "name": "Alice",
+        "uid": "uid-alice",
+        "active": true
+      },
+      {
+        "id": "bob",
+        "name": "Bob",
+        "uid": "uid-bob",
+        "active": true
+      },
+      {
+        "id": "guest",
+        "name": "Guest",
+        "uid": null,
+        "active": true
+      }
+    ],
+    "expenses": [
+      {
+        "id": "dinner",
+        "creatorUid": "uid-bob",
+        "payerId": "alice",
+        "title": "Dinner",
+        "amountPaise": 101,
+        "participantIds": [
+          "alice",
+          "bob",
+          "guest"
+        ],
+        "sharesPaise": [
+          34,
+          34,
+          33
+        ],
+        "kind": "EXPENSE",
+        "state": "PENDING",
+        "occurredAt": 1,
+        "version": 1,
+        "deleted": false
+      }
+    ],
+    "settlements": [
+      {
+        "id": "paid",
+        "creatorUid": "uid-bob",
+        "payerId": "bob",
+        "receiverId": "alice",
+        "amountPaise": 20,
+        "reversed": false,
+        "affectsLedger": false,
+        "occurredAt": 2,
+        "version": 1,
+        "deleted": false
+      }
+    ],
+    "balances": {
+      "alice": 0,
+      "bob": 0,
+      "guest": 0
+    },
+    "debts": []
+  }
+]

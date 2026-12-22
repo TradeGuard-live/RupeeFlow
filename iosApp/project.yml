@@ -1,0 +1,43 @@
+name: RupeeFlow
+options:
+  bundleIdPrefix: com.naman
+  deploymentTarget:
+    iOS: '16.0'
+packages:
+  Firebase:
+    url: https://github.com/firebase/firebase-ios-sdk
+    from: 11.0.0
+  GoogleSignIn:
+    url: https://github.com/google/GoogleSignIn-iOS
+    from: 8.0.0
+  RupeeFlowCore:
+    path: .
+targets:
+  RupeeFlow:
+    type: application
+    platform: iOS
+    sources: [RupeeFlow]
+    info:
+      path: RupeeFlow/Info.plist
+      properties:
+        CFBundleDisplayName: RupeeFlow
+        UILaunchScreen: {}
+        FirebaseAppDelegateProxyEnabled: true
+        SharedLinkHost: $(SHARED_LINK_HOST)
+        CFBundleURLTypes:
+          - CFBundleURLSchemes: ['$(GOOGLE_REVERSED_CLIENT_ID)']
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.naman.rupeeflow
+        SWIFT_VERSION: '5.0'
+        CODE_SIGN_ENTITLEMENTS: RupeeFlow/RupeeFlow.entitlements
+    dependencies:
+      - package: Firebase
+        product: FirebaseAuth
+      - package: Firebase
+        product: FirebaseFirestore
+      - package: Firebase
+        product: FirebaseAppCheck
+      - package: GoogleSignIn
+        product: GoogleSignIn
+      - package: RupeeFlowCore

@@ -80,3 +80,10 @@ node_modules/
 *-debug.log
 firepit-log.txt
 GoogleService-Info.plist
+
+# Generated iOS build state
+.swiftpm/
+.build/
+iosApp/*.xcodeproj/
+iosApp/RupeeFlow/Info.plist
+DerivedData/
