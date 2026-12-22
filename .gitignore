@@ -73,3 +73,10 @@ Thumbs.db
 # Backup & exported files
 *.bak
 
+
+# Cloud development state
+node_modules/
+.firebase/
+*-debug.log
+firepit-log.txt
+GoogleService-Info.plist

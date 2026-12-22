@@ -1,0 +1,175 @@
+rules_version = '2';
+service cloud.firestore {
+ match /databases/{database}/documents {
+  function signed() { return request.auth != null && request.auth.token.email_verified == true; }
+  function group(g) { return get(/databases/$(database)/documents/groups/$(g)).data; }
+  function membership(g, u) { return get(/databases/$(database)/documents/memberships/$(u)/groups/$(g)).data; }
+  function participant(g) { return signed() && membership(g, request.auth.uid).active == true && !group(g).deleted; }
+  function leader(g) { return participant(g) && group(g).leaderUid == request.auth.uid; }
+  function writable(g) { return participant(g) && !group(g).archived; }
+  function id(v) { return v is string && v.matches('[A-Za-z0-9_-]{1,128}'); }
+  function text(v, max) { return v is string && v.size() > 0 && v.size() <= max; }
+  function approval(g, m, u, token) {
+    let invite = getAfter(/databases/$(database)/documents/invitations/$(token)).data;
+    let claim = getAfter(/databases/$(database)/documents/invitations/$(token)/claims/$(u)).data;
+    return invite.groupId == g && invite.memberId == m && invite.usedByUid == u
+      && invite.usedAt == request.time && invite.expiresAt > request.time && claim.status == 'APPROVED';
+  }
+  function envelope(d) {
+    return d.schemaVersion == 1 && d.version is int && d.version > 0 && id(d.operationId)
+      && d.updatedAt == request.time && d.deleted is bool && text(d.creatorUid,128);
+  }
+  function nextVersion(d) {
+    return d.version == resource.data.version + 1 && d.creatorUid == resource.data.creatorUid
+      && d.operationId != resource.data.operationId;
+  }
+  function receipt(g, kind, record, d) {
+    let a = getAfter(/databases/$(database)/documents/groups/$(g)/activity/$(d.operationId)).data;
+    return a.actorUid == request.auth.uid && a.recordId == record && a.kind == kind && a.version == d.version && a.createdAt == request.time;
+  }
+  function validShare(v) { return v is int && v >= 0 && v <= 9000000000000; }
+  function expense(g, d) {
+    let shares = d.sharesPaise.concat([0,0,0,0,0,0,0,0,0,0]);
+    let members = group(g).memberIds;
+    return d.keys().hasOnly(['schemaVersion','creatorUid','payerId','title','amountPaise','participantIds','sharesPaise','kind','state','occurredAt','version','deleted','operationId','updatedAt'])
+      && envelope(d) && text(d.title,200) && d.amountPaise is int && d.amountPaise > 0 && d.amountPaise <= 9000000000000
+      && id(d.payerId) && d.payerId in members && d.participantIds is list && d.sharesPaise is list
+      && d.participantIds.size() >= 1 && d.participantIds.size() <= 10
+      && d.participantIds.size() == d.sharesPaise.size() && d.participantIds.toSet().size() == d.participantIds.size()
+      && d.participantIds.toSet().hasOnly(members)
+      && validShare(shares[0]) && validShare(shares[1]) && validShare(shares[2]) && validShare(shares[3]) && validShare(shares[4])
+      && validShare(shares[5]) && validShare(shares[6]) && validShare(shares[7]) && validShare(shares[8]) && validShare(shares[9])
+      && shares[0]+shares[1]+shares[2]+shares[3]+shares[4]+shares[5]+shares[6]+shares[7]+shares[8]+shares[9] == d.amountPaise
+      && d.kind in ['EXPENSE','REFUND'] && d.state in ['ACTIVE','IGNORED','PENDING','FAILED','CANCELLED']
+      && d.occurredAt is int && d.occurredAt >= 0;
+  }
+  function settlement(g, d) {
+    return d.keys().hasOnly(['schemaVersion','creatorUid','payerId','receiverId','amountPaise','reversed','affectsLedger','occurredAt','version','deleted','operationId','updatedAt'])
+      && envelope(d) && d.amountPaise is int && d.amountPaise > 0 && d.amountPaise <= 9000000000000
+      && d.payerId in group(g).memberIds && d.receiverId in group(g).memberIds && d.payerId != d.receiverId
+      && d.reversed is bool && d.affectsLedger is bool && d.occurredAt is int && d.occurredAt >= 0;
+  }
+  match /users/{uid} {
+    allow read, delete: if signed() && request.auth.uid == uid;
+    allow create, update: if signed() && request.auth.uid == uid && request.resource.data.keys().hasOnly(['schemaVersion','displayName'])
+      && request.resource.data.schemaVersion == 1 && text(request.resource.data.displayName,100);
+  }
+  match /groups/{g} {
+    function validGroup(d) {
+      return d.keys().hasOnly(['schemaVersion','name','groupType','syncMode','leaderUid','memberIds','archived','deleted','version','operationId','updatedAt'])
+        && d.schemaVersion == 1 && text(d.name,100) && d.groupType in ['TRIP','HOME','FRIENDS','COUPLE','FAMILY','OFFICE','CUSTOM']
+        && d.syncMode == 'SHARED' && d.archived is bool && d.deleted is bool
+        && d.memberIds is list && d.memberIds.size() > 0 && d.memberIds.size() <= 50 && d.memberIds.toSet().size() == d.memberIds.size()
+        && d.version is int && id(d.operationId) && d.updatedAt == request.time;
+    }
+    allow get: if signed() && (!exists(/databases/$(database)/documents/groups/$(g)) || participant(g));
+    allow list: if participant(g);
+    allow create: if signed() && validGroup(request.resource.data) && request.resource.data.leaderUid == request.auth.uid
+      && request.resource.data.version == 1 && !request.resource.data.deleted && !request.resource.data.archived
+      && request.resource.data.memberIds.size() == 1
+      && getAfter(/databases/$(database)/documents/memberships/$(request.auth.uid)/groups/$(g)).data.memberId == request.resource.data.memberIds[0]
+      && getAfter(/databases/$(database)/documents/memberships/$(request.auth.uid)/groups/$(g)).data.active == true;
+    allow update: if leader(g) && validGroup(request.resource.data) && request.resource.data.version == resource.data.version + 1
+      && request.resource.data.memberIds.toSet().hasAll(resource.data.memberIds)
+      && getAfter(/databases/$(database)/documents/memberships/$(request.resource.data.leaderUid)/groups/$(g)).data.active == true;
+    match /members/{m} {
+      allow update: if signed() && resource.data.uid == request.auth.uid && !request.resource.data.active
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['active'])
+        && (group(g).leaderUid != request.auth.uid || group(g).deleted)
+        && getAfter(/databases/$(database)/documents/memberships/$(request.auth.uid)/groups/$(g)).data.active == false;
+
+      function validMember(d) {
+        return d.keys().hasOnly(['schemaVersion','name','uid','active','inviteToken']) && d.schemaVersion == 1
+          && id(m) && text(d.name,100) && d.active is bool && (d.uid == null || text(d.uid,128));
+      }
+      allow read: if participant(g);
+      allow create: if signed() && validMember(request.resource.data)
+        && m in getAfter(/databases/$(database)/documents/groups/$(g)).data.memberIds
+        && ((leader(g) && request.resource.data.uid == null && request.resource.data.inviteToken == null)
+          || (!exists(/databases/$(database)/documents/groups/$(g)) && request.resource.data.uid == request.auth.uid
+            && getAfter(/databases/$(database)/documents/groups/$(g)).data.leaderUid == request.auth.uid && request.resource.data.active));
+      allow update: if leader(g) && validMember(request.resource.data)
+        && (request.resource.data.uid == resource.data.uid || (resource.data.uid == null && approval(g,m,request.resource.data.uid,request.resource.data.inviteToken)))
+        && (request.resource.data.uid == null || (getAfter(/databases/$(database)/documents/memberships/$(request.resource.data.uid)/groups/$(g)).data.memberId == m
+          && getAfter(/databases/$(database)/documents/memberships/$(request.resource.data.uid)/groups/$(g)).data.active == request.resource.data.active))
+        && (resource.data.uid != group(g).leaderUid || request.resource.data.active);
+    }
+    match /expenses/{e} {
+      allow read: if participant(g);
+      allow create: if writable(g) && expense(g,request.resource.data) && request.resource.data.creatorUid == request.auth.uid
+        && request.resource.data.version == 1 && receipt(g,'expenses',e,request.resource.data);
+      allow update: if writable(g) && (leader(g) || resource.data.creatorUid == request.auth.uid)
+        && expense(g,request.resource.data) && nextVersion(request.resource.data) && receipt(g,'expenses',e,request.resource.data);
+    }
+    match /settlements/{s} {
+      allow read: if participant(g);
+      allow create: if writable(g) && settlement(g,request.resource.data) && request.resource.data.creatorUid == request.auth.uid
+        && (leader(g) || request.resource.data.payerId == membership(g,request.auth.uid).memberId)
+        && request.resource.data.version == 1 && receipt(g,'settlements',s,request.resource.data);
+      allow update: if writable(g) && settlement(g,request.resource.data) && nextVersion(request.resource.data)
+        && (leader(g) || (resource.data.creatorUid == request.auth.uid && request.resource.data.payerId == membership(g,request.auth.uid).memberId))
+        && receipt(g,'settlements',s,request.resource.data);
+    }
+    match /history/{id} {
+      allow read: if participant(g);
+      allow create: if leader(g) && request.resource.data.keys().hasOnly(['schemaVersion','sourceId','kind','description','occurredAt'])
+        && request.resource.data.schemaVersion == 1 && text(request.resource.data.sourceId,128) && text(request.resource.data.kind,100)
+        && request.resource.data.description is string && request.resource.data.description.size() <= 1000 && request.resource.data.occurredAt is int;
+    }
+    match /activity/{op} {
+      allow read: if participant(g);
+      allow create: if writable(g) && request.resource.data.keys().hasOnly(['schemaVersion','actorUid','kind','recordId','version','createdAt'])
+        && request.resource.data.schemaVersion == 1 && request.resource.data.actorUid == request.auth.uid
+        && request.resource.data.createdAt == request.time && request.resource.data.kind in ['expenses','settlements']
+        && id(request.resource.data.recordId)
+        && getAfter(/databases/$(database)/documents/groups/$(g)/$(request.resource.data.kind)/$(request.resource.data.recordId)).data.operationId == op
+        && getAfter(/databases/$(database)/documents/groups/$(g)/$(request.resource.data.kind)/$(request.resource.data.recordId)).data.version == request.resource.data.version;
+    }
+  }
+  match /memberships/{uid}/groups/{g} {
+    function linked(d) {
+      return d.keys().hasOnly(['schemaVersion','memberId','active','inviteToken']) && d.schemaVersion == 1 && id(d.memberId) && d.active is bool
+        && getAfter(/databases/$(database)/documents/groups/$(g)/members/$(d.memberId)).data.uid == uid
+        && getAfter(/databases/$(database)/documents/groups/$(g)/members/$(d.memberId)).data.active == d.active;
+    }
+    allow read: if signed() && (uid == request.auth.uid || leader(g));
+    allow create: if signed() && linked(request.resource.data)
+      && ((!exists(/databases/$(database)/documents/groups/$(g)) && uid == request.auth.uid
+        && getAfter(/databases/$(database)/documents/groups/$(g)).data.leaderUid == uid && request.resource.data.active)
+        || (leader(g) && approval(g,request.resource.data.memberId,uid,request.resource.data.inviteToken)));
+    allow update: if signed() && request.auth.uid == uid && !request.resource.data.active
+      && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['active']) && linked(request.resource.data)
+      && (group(g).leaderUid != uid || group(g).deleted);
+    allow update: if leader(g) && linked(request.resource.data) && request.resource.data.memberId == resource.data.memberId
+      && request.resource.data.inviteToken == resource.data.inviteToken && (uid != group(g).leaderUid || request.resource.data.active);
+  }
+  match /invitations/{token} {
+    allow get: if signed() && (leader(resource.data.groupId) || (resource.data.expiresAt > request.time && resource.data.usedByUid == null));
+    allow create: if signed() && token.matches('[a-f0-9]{64}') && leader(request.resource.data.groupId)
+      && request.resource.data.keys().hasOnly(['schemaVersion','groupId','memberId','createdByUid','expiresAt','usedByUid','usedAt'])
+      && request.resource.data.schemaVersion == 1 && request.resource.data.createdByUid == request.auth.uid
+      && request.resource.data.expiresAt > request.time && request.resource.data.expiresAt <= request.time + duration.value(7,'d')
+      && request.resource.data.usedByUid == null && request.resource.data.usedAt == null
+      && get(/databases/$(database)/documents/groups/$(request.resource.data.groupId)/members/$(request.resource.data.memberId)).data.uid == null
+      && get(/databases/$(database)/documents/groups/$(request.resource.data.groupId)/members/$(request.resource.data.memberId)).data.active;
+    allow update: if leader(resource.data.groupId) && resource.data.usedByUid == null && resource.data.expiresAt > request.time
+      && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['usedByUid','usedAt'])
+      && request.resource.data.usedAt == request.time
+      && get(/databases/$(database)/documents/invitations/$(token)/claims/$(request.resource.data.usedByUid)).data.status == 'PENDING'
+      && getAfter(/databases/$(database)/documents/invitations/$(token)/claims/$(request.resource.data.usedByUid)).data.status == 'APPROVED'
+      && getAfter(/databases/$(database)/documents/groups/$(resource.data.groupId)/members/$(resource.data.memberId)).data.uid == request.resource.data.usedByUid
+      && getAfter(/databases/$(database)/documents/memberships/$(request.resource.data.usedByUid)/groups/$(resource.data.groupId)).data.memberId == resource.data.memberId;
+    match /claims/{uid} {
+      function invite() { return get(/databases/$(database)/documents/invitations/$(token)).data; }
+      allow read: if signed() && (uid == request.auth.uid || leader(invite().groupId));
+      allow create: if signed() && uid == request.auth.uid && invite().expiresAt > request.time && invite().usedByUid == null
+        && request.resource.data.keys().hasOnly(['schemaVersion','uid','status','createdAt'])
+        && request.resource.data.schemaVersion == 1 && request.resource.data.uid == uid && request.resource.data.status == 'PENDING' && request.resource.data.createdAt == request.time;
+      allow update: if leader(invite().groupId) && resource.data.status == 'PENDING'
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status']) && request.resource.data.status == 'APPROVED'
+        && approval(invite().groupId, invite().memberId, uid, token);
+    }
+  }
+  match /{document=**} { allow read, write: if false; }
+ }
+}

@@ -1,0 +1,10 @@
+{
+  "firestore": { "rules": "firebase/firestore.rules", "indexes": "firebase/firestore.indexes.json" },
+  "hosting": {
+    "public": "hosting/payment-page",
+    "ignore": ["firebase.json", "**/.*", "**/node_modules/**"],
+    "rewrites": [{"source":"/join/**","destination":"/join/index.html"},{"source":"/pay","destination":"/index.html"}],
+    "headers": [{"source":"/.well-known/**","headers":[{"key":"Content-Type","value":"application/json"}]}, {"source":"/join/**","headers":[{"key":"Referrer-Policy","value":"no-referrer"},{"key":"Cache-Control","value":"no-store"}]}]
+  },
+  "emulators": { "auth": {"port":9099}, "firestore": {"port":8080}, "hosting": {"port":5000}, "ui": {"enabled":true}, "singleProjectMode":true }
+}

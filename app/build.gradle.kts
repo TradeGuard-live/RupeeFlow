@@ -25,6 +25,14 @@ android {
             useSupportLibrary = true
         }
 
+        // Public Firebase client configuration only. No service-account key is accepted.
+        for (key in listOf("FIREBASE_API_KEY", "FIREBASE_APP_ID", "FIREBASE_PROJECT_ID", "GOOGLE_WEB_CLIENT_ID", "SHARED_LINK_HOST", "FIREBASE_EMULATOR_HOST")) {
+            val value = (project.findProperty("RUPEEFLOW_$key") as? String) ?: ""
+            require(value.matches(Regex("[A-Za-z0-9_:.\\-]*"))) { "Invalid Firebase build property: $key" }
+            buildConfigField("String", key, "\"$value\"")
+        }
+        manifestPlaceholders["sharedLinkHost"] = (project.findProperty("RUPEEFLOW_SHARED_LINK_HOST") as? String)?.ifBlank { null } ?: "unconfigured.invalid"
+
         // Configure Room schema export directory
         ksp {
             arg("room.schemaLocation", "$projectDir/schemas")
@@ -171,6 +179,15 @@ dependencies {
         }
     }
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.3")
+
+    implementation(platform("com.google.firebase:firebase-bom:33.7.0"))
+    implementation("com.google.firebase:firebase-auth")
+    implementation("com.google.firebase:firebase-firestore")
+    implementation("com.google.firebase:firebase-appcheck-playintegrity")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-play-services:1.9.0")
+    implementation("androidx.credentials:credentials:1.3.0")
+    implementation("androidx.credentials:credentials-play-services-auth:1.3.0")
+    implementation("com.google.android.libraries.identity.googleid:googleid:1.1.1")
 
     // AndroidX Core & Lifecycle
     implementation("androidx.core:core-ktx:1.15.0")
