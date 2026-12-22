@@ -17,11 +17,14 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.tasks.await
 
+data class SharedAccount(val uid: String, val email: String?, val isEmailVerified: Boolean)
+private fun FirebaseUser.session() = SharedAccount(uid, email, isEmailVerified)
+
 /** Lazily created only when the user opens shared groups. Gmail authorization is independent. */
 class SharedFirebase private constructor(val app: FirebaseApp) {
     val auth = FirebaseAuth.getInstance(app)
     val firestore = FirebaseFirestore.getInstance(app)
-    private val _user = MutableStateFlow(auth.currentUser)
+    private val _user = MutableStateFlow(auth.currentUser?.session())
     val user = _user.asStateFlow()
     init {
         firestore.firestoreSettings = FirebaseFirestoreSettings.Builder()
@@ -30,7 +33,7 @@ class SharedFirebase private constructor(val app: FirebaseApp) {
             auth.useEmulator(BuildConfig.FIREBASE_EMULATOR_HOST, 9099)
             firestore.useEmulator(BuildConfig.FIREBASE_EMULATOR_HOST, 8080)
         }
-        auth.addAuthStateListener { _user.value = it.currentUser }
+        auth.addAuthStateListener { _user.value = it.currentUser?.session() }
     }
     fun requireUid(): String = auth.currentUser?.takeIf { it.isEmailVerified }?.uid ?: error("Sign in and verify your email first")
     suspend fun signIn(email: String, password: String) { auth.signInWithEmailAndPassword(email.trim(), password).await() }
@@ -40,7 +43,7 @@ class SharedFirebase private constructor(val app: FirebaseApp) {
     suspend fun refreshVerification() {
         auth.currentUser?.reload()?.await()
         auth.currentUser?.getIdToken(true)?.await()
-        _user.value = auth.currentUser
+        _user.value = auth.currentUser?.session()
     }
     suspend fun verifyEmail() { auth.currentUser?.sendEmailVerification()?.await() }
     suspend fun resetPassword(email: String) { auth.sendPasswordResetEmail(email.trim()).await() }
@@ -61,10 +64,16 @@ class SharedFirebase private constructor(val app: FirebaseApp) {
     }
     fun signOut() { auth.signOut(); _user.value = null }
     // Requires recent login. The UI must first transfer leadership and revoke all memberships.
-    suspend fun deleteAccount() {
+    suspend fun deleteAccount(activity: Activity) {
         val uid = requireUid()
         check(firestore.collection("memberships/$uid/groups").whereEqualTo("active", true).get(Source.SERVER).await().isEmpty) {
             "Leave all shared groups or ask their leader to remove you before deleting your account"
+        }
+        val account = requireNotNull(auth.currentUser)
+        if (account.providerData.any { it.providerId == "apple.com" }) {
+            val result = account.startActivityForReauthenticateWithProvider(activity, OAuthProvider.newBuilder("apple.com", auth).build()).await()
+            val accessToken = (result.credential as? OAuthCredential)?.accessToken ?: error("Apple authorization did not return a revocation token")
+            auth.revokeAccessToken(accessToken).await()
         }
         firestore.document("users/$uid").delete().await()
         requireNotNull(auth.currentUser).delete().await()
