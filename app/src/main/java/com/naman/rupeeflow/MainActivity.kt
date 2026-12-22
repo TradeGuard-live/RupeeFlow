@@ -126,7 +126,10 @@ class MainActivity : FragmentActivity() {
                                     latestIntentState.value = null
                                 } else {
                                     val dataUri = currentIntent.data
-                                    if (dataUri != null && com.naman.rupeeflow.upi.PaymentLinkManager.parsePaymentLink(dataUri) != null) {
+                                    if (dataUri != null && dataUri.scheme == "https" && dataUri.host == BuildConfig.SHARED_LINK_HOST && dataUri.pathSegments.size == 2 && dataUri.pathSegments[0] == "join" && dataUri.pathSegments[1].matches(Regex("[a-f0-9]{64}"))) {
+                                        navController.navigate("shared_groups?token=${dataUri.pathSegments[1]}")
+                                        latestIntentState.value = null
+                                    } else if (dataUri != null && com.naman.rupeeflow.upi.PaymentLinkManager.parsePaymentLink(dataUri) != null) {
                                         navController.navigate(Screen.PaymentLink.createRoute(dataUri.toString()))
                                         latestIntentState.value = null
                                     }

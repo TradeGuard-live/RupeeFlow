@@ -35,7 +35,8 @@ fun SplitProScreen(
     onNavigateBack: () -> Unit,
     onNavigateToGroupDetail: (Long) -> Unit,
     onNavigateToSettings: () -> Unit,
-    onNavigateToReportGenerator: () -> Unit
+    onNavigateToReportGenerator: () -> Unit,
+    onNavigateToSharedGroups: () -> Unit = {}
 ) {
     val state by viewModel.uiState.collectAsState()
 
@@ -108,6 +109,7 @@ fun SplitProScreen(
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 80.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
+            item { OutlinedButton(onClick = onNavigateToSharedGroups, modifier = Modifier.fillMaxWidth()) { Text("Offline groups  •  Open shared groups") } }
             // 1. Metric Overview Cards
             item {
                 Row(

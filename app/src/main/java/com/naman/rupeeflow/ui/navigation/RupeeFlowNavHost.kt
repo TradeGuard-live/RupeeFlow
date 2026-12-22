@@ -255,11 +255,15 @@ fun RupeeFlowApp(
                 )
             }
 
+            composable("shared_groups?token={token}&localGroupId={localGroupId}", arguments = listOf(navArgument("token") { defaultValue = "" }, navArgument("localGroupId") { type = NavType.LongType; defaultValue = 0L })) { entry ->
+                com.naman.rupeeflow.ui.screens.shared.SharedGroupsScreen(entry.arguments?.getString("token").orEmpty(), entry.arguments?.getLong("localGroupId")?.takeIf { it > 0 }) { navController.popBackStack() }
+            }
             // Split Pro Section (Dashboard)
             composable(Screen.SplitPro.route) {
                 val splitProViewModel: com.naman.rupeeflow.ui.screens.splitpro.SplitProViewModel = viewModel(factory = AppViewModelProvider.Factory)
                 com.naman.rupeeflow.ui.screens.splitpro.SplitProScreen(
                     viewModel = splitProViewModel,
+                    onNavigateToSharedGroups = { navController.navigate("shared_groups") },
                     onNavigateBack = { navController.popBackStack() },
                     onNavigateToGroupDetail = { groupId ->
                         navController.navigate(Screen.SplitProGroupDetail.createRoute(groupId))
@@ -282,6 +286,7 @@ fun RupeeFlowApp(
                 val splitProViewModel: com.naman.rupeeflow.ui.screens.splitpro.SplitProViewModel = viewModel(factory = AppViewModelProvider.Factory)
                 com.naman.rupeeflow.ui.screens.splitpro.SplitProGroupDetailScreen(
                     groupId = groupId,
+                    onEnableCloudSharing = { id -> navController.navigate("shared_groups?localGroupId=$id") },
                     viewModel = splitProViewModel,
                     onNavigateBack = { navController.popBackStack() },
                     onNavigateToReportGenerator = { targetGroupId ->

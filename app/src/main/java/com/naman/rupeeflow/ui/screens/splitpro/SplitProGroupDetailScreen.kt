@@ -38,7 +38,8 @@ fun SplitProGroupDetailScreen(
     groupId: Long,
     viewModel: SplitProViewModel,
     onNavigateBack: () -> Unit,
-    onNavigateToReportGenerator: (Long) -> Unit
+    onNavigateToReportGenerator: (Long) -> Unit,
+    onEnableCloudSharing: (Long) -> Unit = {}
 ) {
     val state by viewModel.uiState.collectAsState()
     val group = state.groups.firstOrNull { it.id == groupId }
@@ -135,6 +136,7 @@ fun SplitProGroupDetailScreen(
                     }
                 },
                 actions = {
+                    IconButton(onClick = { onEnableCloudSharing(groupId) }) { Icon(Icons.Default.CloudUpload, contentDescription = "Enable Cloud Sharing", tint = AppTheme.colors.primaryAccent) }
                     IconButton(onClick = { onNavigateToReportGenerator(groupId) }) {
                         Icon(Icons.Default.PictureAsPdf, contentDescription = "Export Report", tint = AppTheme.colors.primaryAccent)
                     }
