@@ -101,6 +101,7 @@ data class FriendGroup(
 data class ExpenseGroup(
     val id: Long = 0,
     val name: String,
+    val syncMode: com.naman.rupeeflow.domain.shared.SyncMode = com.naman.rupeeflow.domain.shared.SyncMode.OFFLINE,
     val description: String? = null,
     val destination: String? = null,
     val startDate: Long? = null,

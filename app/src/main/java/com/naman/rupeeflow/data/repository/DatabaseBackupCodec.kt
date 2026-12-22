@@ -7,10 +7,10 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 import org.json.JSONArray
 import org.json.JSONObject
 
-/** Complete schema-20 snapshot. Identifiers come from this allowlist / SQLite, never the backup. */
+/** Offline-only snapshot; shared account state is deliberately excluded. Identifiers come from this allowlist / SQLite, never the backup. */
 internal object DatabaseBackupCodec {
     const val FORMAT = "room-tables-v1"
-    // Parents precede children. Keep every persistent table, including ingestion tombstones.
+    // Parents precede children. Only offline tables, including ingestion tombstones.
     val tables = listOf("categories", "friends", "friend_groups", "friend_group_members",
         "expense_groups", "tags", "transactions", "transaction_participants", "expense_allocations",
         "transaction_items", "transaction_item_allocations", "transaction_tags", "settlements",
@@ -60,6 +60,10 @@ internal object DatabaseBackupCodec {
 
     fun restore(db: SupportSQLiteDatabase, root: JSONObject, resolve: (String?) -> String?) {
         BackupDomainValidation.validate(root)
+        if (root.getInt("schemaVersion") == 20 && db.version == 21) {
+            for (group in root.getJSONArray("expense_groups").objects()) group.put("syncMode", "OFFLINE")
+            root.put("schemaVersion", 21)
+        }
         require(root.getInt("schemaVersion") == db.version) { "Unsupported database snapshot schema" }
         // Reject incomplete snapshots rather than silently dropping a newer feature's data.
         for (table in tables) require(root.optJSONArray(table) != null) { "Missing backup table: $table" }
@@ -86,6 +90,7 @@ internal object DatabaseBackupCodec {
                 for (column in columns) {
                     require(row.has(column.name)) { "Missing backup column" }
                     val value = row.get(column.name)
+                    if (table == "expense_groups" && column.name == "syncMode") require(value == "OFFLINE") { "Cloud group state is not portable" }
                     if (value === JSONObject.NULL) {
                         require(!column.notNull && !column.primaryKey) { "Required backup value missing" }
                         values.putNull(column.name)

@@ -1,6 +1,7 @@
 package com.naman.rupeeflow.data.local
 
 import android.content.Context
+import com.naman.rupeeflow.data.shared.*
 import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
@@ -17,6 +18,8 @@ import java.io.File
 
 @Database(
     entities = [
+        SharedRecordEntity::class, SharedOutboxEntity::class, SharedConflictEntity::class,
+        SharedIdMappingEntity::class, SharedMigrationEntity::class,
         CategoryEntity::class,
         FriendEntity::class,
         TransactionEntity::class,
@@ -39,12 +42,13 @@ import java.io.File
         TransactionTagEntity::class,
         PaymentRequestEntity::class
     ],
-    version = 20, // Version 20: Tags, transaction_tags join table, payment_requests, and review/sync indexes
+    version = 21, // Account-scoped shared group storage; legacy tables remain intact
     exportSchema = true // Schema export enabled
 )
 @TypeConverters(Converters::class)
 abstract class RupeeFlowDatabase : RoomDatabase() {
 
+    abstract fun sharedDao(): SharedDao
     abstract fun categoryDao(): CategoryDao
     abstract fun friendDao(): FriendDao
     abstract fun transactionDao(): TransactionDao
@@ -1301,7 +1305,7 @@ abstract class RupeeFlowDatabase : RoomDatabase() {
                         MIGRATION_12_13, MIGRATION_11_13, MIGRATION_10_13, MIGRATION_9_13, MIGRATION_8_13, MIGRATION_7_13, MIGRATION_6_13, MIGRATION_5_13, MIGRATION_1_13,
                         MIGRATION_13_14, MIGRATION_12_14, MIGRATION_11_14, MIGRATION_10_14, MIGRATION_9_14, MIGRATION_8_14, MIGRATION_7_14, MIGRATION_6_14, MIGRATION_5_14, MIGRATION_1_14,
                         MIGRATION_14_15, MIGRATION_13_15, MIGRATION_12_15, MIGRATION_11_15, MIGRATION_10_15, MIGRATION_9_15, MIGRATION_8_15, MIGRATION_7_15, MIGRATION_6_15, MIGRATION_5_15, MIGRATION_1_15,
-                        MIGRATION_15_16, MIGRATION_16_17, MIGRATION_17_18, MIGRATION_18_19, MIGRATION_19_20, MIGRATION_14_16, MIGRATION_13_16, MIGRATION_12_16, MIGRATION_11_16, MIGRATION_10_16, MIGRATION_9_16, MIGRATION_8_16, MIGRATION_7_16, MIGRATION_6_16, MIGRATION_5_16, MIGRATION_1_16
+                        MIGRATION_15_16, MIGRATION_16_17, MIGRATION_17_18, MIGRATION_18_19, MIGRATION_19_20, SHARED_MIGRATION_20_21, MIGRATION_14_16, MIGRATION_13_16, MIGRATION_12_16, MIGRATION_11_16, MIGRATION_10_16, MIGRATION_9_16, MIGRATION_8_16, MIGRATION_7_16, MIGRATION_6_16, MIGRATION_5_16, MIGRATION_1_16
                     )
                     .addCallback(DatabaseCallback(scope))
                     // Destructive migration removed! Data preservation guaranteed.

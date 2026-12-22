@@ -1,5 +1,6 @@
 package com.naman.rupeeflow.data.local.entity
 
+import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.ForeignKey
 import androidx.room.Index
@@ -464,6 +465,8 @@ data class ExpenseGroupEntity(
     @PrimaryKey(autoGenerate = true)
     val id: Long = 0,
     val name: String,
+    @ColumnInfo(defaultValue = "'OFFLINE'")
+    val syncMode: String = "OFFLINE",
     val description: String? = null,
     val destination: String? = null,
     val startDate: Long? = null,
