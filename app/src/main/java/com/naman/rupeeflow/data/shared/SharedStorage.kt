@@ -66,5 +66,35 @@ val SHARED_MIGRATION_20_21 = object : Migration(20, 21) {
         db.execSQL("CREATE TABLE IF NOT EXISTS shared_conflicts (operationId TEXT NOT NULL PRIMARY KEY, ownerUid TEXT NOT NULL, groupId TEXT NOT NULL, kind TEXT NOT NULL, recordId TEXT NOT NULL, localJson TEXT NOT NULL, remoteJson TEXT NOT NULL, remoteVersion INTEGER NOT NULL)")
         db.execSQL("CREATE TABLE IF NOT EXISTS shared_id_mappings (ownerUid TEXT NOT NULL, localGroupId INTEGER NOT NULL, kind TEXT NOT NULL, localId TEXT NOT NULL, remoteId TEXT NOT NULL, PRIMARY KEY(ownerUid, localGroupId, kind, localId))")
         db.execSQL("CREATE TABLE IF NOT EXISTS shared_migrations (ownerUid TEXT NOT NULL, localGroupId INTEGER NOT NULL, groupId TEXT NOT NULL, stage TEXT NOT NULL, planJson TEXT NOT NULL, expectedBalancesJson TEXT NOT NULL, PRIMARY KEY(ownerUid, localGroupId))")
+        installSharedSourceGuards(db)
     }
+}
+
+/** Verified source snapshots remain in local reports/backups but cannot fork the shared ledger.
+ * Database triggers cover every writer, including background ingestion and legacy screens.
+ */
+fun installSharedSourceGuards(db: SupportSQLiteDatabase) {
+    val direct = mapOf("transactions" to "expenseGroupId", "settlements" to "groupId", "group_activities" to "groupId")
+    for ((table, column) in direct) {
+        for (action in listOf("INSERT", "UPDATE", "DELETE")) {
+            val references = when(action) {
+                "INSERT" -> "NEW.$column"
+                "DELETE" -> "OLD.$column"
+                else -> "NEW.$column, OLD.$column"
+            }
+            db.execSQL("""CREATE TRIGGER IF NOT EXISTS shared_guard_${table}_${action.lowercase()}
+                BEFORE $action ON $table WHEN EXISTS(SELECT 1 FROM expense_groups WHERE syncMode='SHARED' AND id IN ($references))
+                BEGIN SELECT RAISE(ABORT, 'This group is shared. Edit it from Shared groups.'); END""")
+        }
+    }
+    for(table in listOf("transaction_participants", "transaction_items", "transaction_item_allocations", "expense_allocations")) {
+        for(action in listOf("INSERT", "UPDATE", "DELETE")) {
+            val references = when(action) { "INSERT" -> "NEW.transactionId"; "DELETE" -> "OLD.transactionId"; else -> "NEW.transactionId, OLD.transactionId" }
+            db.execSQL("""CREATE TRIGGER IF NOT EXISTS shared_guard_${table}_${action.lowercase()}
+                BEFORE $action ON $table WHEN EXISTS(SELECT 1 FROM transactions t JOIN expense_groups g ON g.id=t.expenseGroupId WHERE g.syncMode='SHARED' AND t.id IN ($references))
+                BEGIN SELECT RAISE(ABORT, 'This group is shared. Edit it from Shared groups.'); END""")
+        }
+    }
+    db.execSQL("""CREATE TRIGGER IF NOT EXISTS shared_guard_group_delete BEFORE DELETE ON expense_groups
+        WHEN OLD.syncMode='SHARED' BEGIN SELECT RAISE(ABORT, 'Keep the verified local migration snapshot.'); END""")
 }

@@ -1353,6 +1353,7 @@ abstract class RupeeFlowDatabase : RoomDatabase() {
         ) : RoomDatabase.Callback() {
             override fun onCreate(db: SupportSQLiteDatabase) {
                 super.onCreate(db)
+                installSharedSourceGuards(db)
                 INSTANCE?.let { database ->
                     scope.launch(Dispatchers.IO) {
                         populateDefaultCategories(database.categoryDao())

@@ -41,7 +41,8 @@ internal object DatabaseBackupCodec {
                                 else -> error("Unsupported backup value type")
                             }
                         }
-                        row.put(column, value)
+                        // A portable backup restores a standalone offline snapshot; never cloud access.
+                        row.put(column, if (table == "expense_groups" && column == "syncMode") "OFFLINE" else value)
                     }
                     rows.put(row)
                 }
@@ -68,6 +69,13 @@ internal object DatabaseBackupCodec {
         // Reject incomplete snapshots rather than silently dropping a newer feature's data.
         for (table in tables) require(root.optJSONArray(table) != null) { "Missing backup table: $table" }
 
+        for (group in root.getJSONArray("expense_groups").objects()) {
+            db.execSQL("UPDATE expense_groups SET syncMode='OFFLINE' WHERE id=?", arrayOf(group.getLong("id")))
+            // Restoring a standalone offline source must not reuse an old VERIFIED cloud plan.
+            // Remote records and pending cloud drafts remain intact and account-scoped.
+            db.execSQL("DELETE FROM shared_migrations WHERE localGroupId=?", arrayOf(group.getLong("id")))
+            db.execSQL("DELETE FROM shared_id_mappings WHERE localGroupId=?", arrayOf(group.getLong("id")))
+        }
         // Replace only collections owned by imported transactions, leaving unrelated records intact.
         val transactionIds = root.getJSONArray("transactions").objects().map { it.getLong("id") }
         val childTables = listOf("transaction_item_allocations", "transaction_items", "transaction_tags",

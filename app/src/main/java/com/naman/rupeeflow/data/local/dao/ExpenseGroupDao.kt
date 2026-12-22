@@ -7,13 +7,13 @@ import kotlinx.coroutines.flow.Flow
 @Dao
 interface ExpenseGroupDao {
 
-    @Query("SELECT * FROM expense_groups ORDER BY isArchived ASC, name ASC")
+    @Query("SELECT * FROM expense_groups WHERE syncMode = 'OFFLINE' ORDER BY isArchived ASC, name ASC")
     fun getAllExpenseGroups(): Flow<List<ExpenseGroupEntity>>
 
-    @Query("SELECT * FROM expense_groups WHERE isArchived = 0 ORDER BY name ASC")
+    @Query("SELECT * FROM expense_groups WHERE isArchived = 0 AND syncMode = 'OFFLINE' ORDER BY name ASC")
     fun getActiveExpenseGroups(): Flow<List<ExpenseGroupEntity>>
 
-    @Query("SELECT * FROM expense_groups ORDER BY isArchived ASC, name ASC")
+    @Query("SELECT * FROM expense_groups WHERE syncMode = 'OFFLINE' ORDER BY isArchived ASC, name ASC")
     suspend fun getAllExpenseGroupsList(): List<ExpenseGroupEntity>
 
     @Query("SELECT * FROM expense_groups WHERE id = :id")
